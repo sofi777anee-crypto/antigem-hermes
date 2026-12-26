@@ -770,10 +770,10 @@ index 0000000..d81afff
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/manager.go b/agy_ide_bridge/pkg/hermes/manager.go
 new file mode 100644
-index 0000000..cbbadca
+index 0000000..52b4ad6
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/manager.go
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,872 @@
 +// Package hermes runs Nous Research's Hermes Agent (https://github.com/NousResearch/hermes-agent)
 +// through its ACP (Agent Client Protocol) stdio server for the app.
 +//
@@ -817,7 +817,6 @@ index 0000000..cbbadca
 +	maxBufferedEvents = 20000
 +	maxBufferedBytes  = 48 << 20
 +	ubuntuContainer   = "ubuntu"
-+	hermesCommand     = "/root/.local/bin/hermes"
 +	hermesInstallDir  = "/root/.hermes"
 +)
 +
@@ -966,22 +965,22 @@ index 0000000..cbbadca
 +	return ""
 +}
 +
-+// prootHermesBinary returns the Hermes executable inside the Ubuntu container, or "".
++// prootHermesBinary returns the Hermes executable path *inside* the Ubuntu container, or "".
 +func (m *Manager) prootHermesBinary() string {
 +	root := m.ubuntuRootfs()
 +	if root == "" {
 +		return ""
 +	}
 +	candidates := []string{
-+		filepath.Join(root, "root", ".local", "bin", "hermes"),
-+		filepath.Join(root, "root", ".hermes", "hermes-agent", ".hermes", "bin", "hermes"),
-+		filepath.Join(root, "usr", "local", "bin", "hermes"),
-+		filepath.Join(root, "usr", "bin", "hermes"),
++		"/root/.local/bin/hermes",
++		"/root/.hermes/hermes-agent/.hermes/bin/hermes",
++		"/usr/local/bin/hermes",
++		"/usr/bin/hermes",
 +	}
 +	for _, c := range candidates {
 +		// Lstat: ~/.local/bin/hermes may be a symlink to a path inside the container, which the host
 +		// cannot resolve when the container is not chrooted; the symlink itself is what matters here.
-+		if fi, err := os.Lstat(c); err == nil && !fi.IsDir() {
++		if fi, err := os.Lstat(filepath.Join(root, strings.TrimPrefix(c, "/"))); err == nil && !fi.IsDir() {
 +			return c
 +		}
 +	}
@@ -1042,22 +1041,25 @@ index 0000000..cbbadca
 +	if native, e := m.ResolveBinary(); e == nil {
 +		return native, []string{"acp"}, dir, nil
 +	}
-+	if m.prootDistro() != "" && m.prootHermesBinary() != "" {
-+		proot := m.prootDistro()
-+		// Bind the app's home at the same absolute path so the workspace path Hermes sees is the one the app uses.
-+		bind := m.HomeDir + ":" + m.HomeDir
-+		a := []string{
-+			"login", ubuntuContainer,
-+			"-b", bind,
-+			"-w", dir,
-+			"--",
-+			"env",
-+			"HOME=/root",
-+			"PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
-+			"HERMES_HOME=" + hermesInstallDir,
-+			hermesCommand, "acp",
++	if m.prootDistro() != "" {
++		if containerBin := m.prootHermesBinary(); containerBin != "" {
++			proot := m.prootDistro()
++			// Bind the app's home at the same absolute path so the workspace path Hermes sees is the one the app uses.
++			bind := m.HomeDir + ":" + m.HomeDir
++			a := []string{
++				"login",
++				"-b", bind,
++				"-w", dir,
++				ubuntuContainer,
++				"--",
++				"env",
++				"HOME=/root",
++				"PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
++				"HERMES_HOME=" + hermesInstallDir,
++				containerBin, "acp",
++			}
++			return proot, a, dir, nil
 +		}
-+		return proot, a, dir, nil
 +	}
 +	return "", nil, dir, errors.New("Hermes Agent is not installed")
 +}
