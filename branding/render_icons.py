@@ -34,10 +34,13 @@ for density, n in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), (
         icon.putalpha(mask)
         icon.resize((n, n), Image.Resampling.LANCZOS).save(folder / f"{name}.png")
 
-# Vector adaptive foreground stays inside Android's safe zone.
-(res / "drawable/ic_launcher_background.xml").write_text('''<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <gradient android:startColor="#241653" android:endColor="#752DC0" android:angle="270" />
-</shape>\n''')
+# Both adaptive layers must be VectorDrawables: the app also draws the launcher icon in Compose with
+# painterResource(), which rejects <shape>/layer-list XML ("Only VectorDrawables and rasterized asset types
+# are supported"). A solid deep-violet vector background keeps that path safe.
+(res / "drawable/ic_launcher_background.xml").write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#3A1A73" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#55209C" android:pathData="M0,54 L108,108 L0,108 Z" />
+</vector>\n''')
 (res / "drawable/ic_launcher_foreground.xml").write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
     <path android:fillColor="#55E2F2" android:pathData="M54,26 L79,54 L54,82 L29,54 Z" />
     <path android:fillColor="#9E80FF" android:pathData="M54,26 L79,54 L54,82 Z" />
