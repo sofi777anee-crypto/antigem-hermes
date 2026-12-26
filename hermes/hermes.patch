@@ -3725,7 +3725,7 @@ index 2cbd397..8be2d6f 100644
          AgentKind.LOCAL,
          L.common.onDevice,
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
-index 5508a2f..0b7cf97 100644
+index 5508a2f..6245d14 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 +++ b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 @@ -450,8 +450,10 @@ fun ChatScreen(
@@ -3740,15 +3740,13 @@ index 5508a2f..0b7cf97 100644
      val openCodeBackend = viewModel.openCodeBackend
      val openCodePending by openCodeBackend.pendingPermissions.collectAsState()
      val openCodeState by openCodeBackend.state.collectAsState()
-@@ -491,6 +493,16 @@ fun ChatScreen(
+@@ -491,6 +493,14 @@ fun ChatScreen(
      val dshState by viewModel.dshBackend.state.collectAsState()
      val dshStatus by viewModel.dshBackend.status.collectAsState()
      val dshModelsError by viewModel.dshBackend.modelsError.collectAsState()
 +    val hermesBackend = viewModel.hermesBackend
-+    val hermesPending by hermesBackend.pendingApprovals.collectAsState()
 +    val hermesState by hermesBackend.state.collectAsState()
 +    val hermesStatus by hermesBackend.status.collectAsState()
-+    val hermesModelsError by hermesBackend.modelsError.collectAsState()
 +    LaunchedEffect(Unit) {
 +        hermesBackend.toasts.collect {
 +            ai.antigem.ui.components.AppToastHelper.showToast(it, ai.antigem.ui.components.ChatToastType.INFO)
@@ -3757,7 +3755,7 @@ index 5508a2f..0b7cf97 100644
      // a fresh Jarvis text chat has the agent picker too; switching starts it again with that agent, still a Jarvis chat
      val jarvisManagers by ai.antigem.data.jarvis.JarvisManagers.managers.collectAsState()
      val isJarvisTextChat = currentConv?.id?.let { it in jarvisManagers.keys } == true
-@@ -625,6 +637,7 @@ fun ChatScreen(
+@@ -625,6 +635,7 @@ fun ChatScreen(
                  else if (viewModel.codexBackend.conversations.value.any { it.id == id }) viewModel.loadCodexMessages(id)
                  else if (viewModel.localBackend.conversations.value.any { it.id == id }) viewModel.loadLocalMessages(id)
                  else if (viewModel.dshBackend.conversations.value.any { it.id == id }) viewModel.loadDshMessages(id)
@@ -3765,7 +3763,7 @@ index 5508a2f..0b7cf97 100644
                  else viewModel.loadClaudeMessages(id)
              },
              rename = { id, title -> viewModel.renameConversation(id, title) },
-@@ -1000,7 +1013,17 @@ fun ChatScreen(
+@@ -1000,7 +1011,17 @@ fun ChatScreen(
              onRetry = { viewModel.dshBackend.retryConnections() }
          )
      } else null
@@ -3784,7 +3782,7 @@ index 5508a2f..0b7cf97 100644
  
      // Codex's "/" commands that open a screen of the app instead of going to Codex
      val handleCodexCommand: (ai.antigem.data.agent.codex.CodexChatBackend.AppCommand) -> Unit = { cmd ->
-@@ -1272,7 +1295,8 @@ fun ChatScreen(
+@@ -1272,7 +1293,8 @@ fun ChatScreen(
      val openCodeSlashCommands by openCodeBackend.slashCommands.collectAsState()
      // each agent's own list (what it really loads: the user's, the plugins' and the project's skills, its commands)
      val dshSlashCommands by viewModel.dshBackend.slashCommands.collectAsState()
@@ -3794,7 +3792,7 @@ index 5508a2f..0b7cf97 100644
  
      // the "/" menu follows the open chat's project
      LaunchedEffect(currentConv?.id, currentConv?.workspaceUri, currentConv?.agent) {
-@@ -1280,7 +1304,7 @@ fun ChatScreen(
+@@ -1280,7 +1302,7 @@ fun ChatScreen(
              isClaudeChat -> claudeBackend.refreshInfoForChat()
              isCodexChat -> codexBackend.refreshSkills(force = false)
              isOpenCodeChat -> openCodeBackend.refreshSlashCommands()
@@ -3803,26 +3801,25 @@ index 5508a2f..0b7cf97 100644
              // Antigravity's list is the chat's own (read again only when the chat, its folder or model changed)
              systemConnectionState.isHubOnline -> ai.antigem.data.remote.SlashCommandsCache.getCommands(agyHubUrl)
          }
-@@ -1710,7 +1734,7 @@ fun ChatScreen(
+@@ -1710,7 +1732,7 @@ fun ChatScreen(
      // The Claude Code-style working row: under the reply for as long as the agent works, but not while it waits for
      // the user (an approval or a question)
      val waitingForUser = (isClaudeChat && claudePending.isNotEmpty()) || (isOpenCodeChat && openCodePending.isNotEmpty()) || (isCodexChat && codexPending.isNotEmpty()) ||
 -        (isDshChat && dshPending.isNotEmpty()) ||
-+        (isDshChat && dshPending.isNotEmpty()) || (isHermesChat && hermesPending.isNotEmpty()) ||
++        (isDshChat && dshPending.isNotEmpty()) || ai.antigem.ui.hermes.hermesPendingOnScreen().isNotEmpty() ||
          lastToolCalls.any { it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE" }
      val showWorkingRow = (isRunningOrStreaming || holdingTail) && !waitingForUser && !footerShown
  
-@@ -1756,6 +1780,17 @@ fun ChatScreen(
+@@ -1756,6 +1778,16 @@ fun ChatScreen(
              },
              family = ai.antigem.domain.model.ModelFamily.OTHER
          )
-+    } else if (isHermesChat) {
++    } else if (ai.antigem.ui.hermes.isHermesChatOnScreen()) {
 +        enabledModels.find { it.id == selectedModelId } ?: AiModel(
 +            id = selectedModelId.ifBlank { "default" },
 +            displayName = when {
-+                selectedModelId.isNotBlank() -> viewModel.hermesBackend.modelLabel(selectedModelId)
++                selectedModelId.isNotBlank() -> ai.antigem.ui.hermes.modelLabelOnScreen(selectedModelId)
 +                isRefreshingModels -> L.chat.screen.loadingModels
-+                hermesModelsError != null -> L.chat.screen.noModels
 +                else -> L.chat.screen.chooseModel
 +            },
 +            family = ai.antigem.domain.model.ModelFamily.OTHER
@@ -3830,146 +3827,118 @@ index 5508a2f..0b7cf97 100644
      } else AiModel.findInList(enabledModels, selectedModelId, preferredModelName)
      val currentQuota = quotas.find { it.modelId == selectedModelId }
  
-@@ -2977,6 +3012,24 @@ fun ChatScreen(
+@@ -2977,6 +3009,8 @@ fun ChatScreen(
                                          entry = agentEntries.firstOrNull { it.agent == ai.antigem.domain.model.AgentKind.DSH },
                                          onServerLogs = { showLocalServerOutputDialog = true }
                                      )
-+                                } else if (isHermesChat && hermesState != ai.antigem.data.agent.hermes.HermesState.READY) {
-+                                    ai.antigem.ui.agents.AgentSetupPrompt(
-+                                        agent = ai.antigem.domain.model.AgentKind.HERMES,
-+                                        title = when (hermesState) {
-+                                            ai.antigem.data.agent.hermes.HermesState.CHECKING -> "Starting Hermes…"
-+                                            ai.antigem.data.agent.hermes.HermesState.NOT_INSTALLED -> "Hermes Agent is not installed"
-+                                            ai.antigem.data.agent.hermes.HermesState.INSTALLING -> "Installing Hermes Agent…"
-+                                            else -> "Hermes is unavailable"
-+                                        },
-+                                        message = if (hermesState == ai.antigem.data.agent.hermes.HermesState.NOT_INSTALLED)
-+                                            "Install Hermes Agent inside the Ubuntu container (one-time download)."
-+                                        else hermesEntry?.detail ?: hermesState.label,
-+                                        statusColor = hermesEntry?.color,
-+                                        actionLabel = hermesEntry?.action?.label,
-+                                        onAction = { hermesEntry?.action?.onClick?.invoke() },
-+                                        secondaryLabel = if (hermesState == ai.antigem.data.agent.hermes.HermesState.CHECKING) null else L.common.serverLogs,
-+                                        onSecondary = { showLocalServerOutputDialog = true }
-+                                    )
++                                } else if (ai.antigem.ui.hermes.isHermesChatOnScreen() && ai.antigem.ui.hermes.hermesStateOnScreen() != ai.antigem.data.agent.hermes.HermesState.READY) {
++                                    ai.antigem.ui.hermes.HermesSetupPromptOnScreen(onServerLogs = { showLocalServerOutputDialog = true })
                                  } else if (ai.antigem.ui.local.isLocalChatOnScreen() && ai.antigem.ui.local.localStateOnScreen() != ai.antigem.data.agent.local.LocalState.READY) {
                                      val localState = ai.antigem.ui.local.localStateOnScreen()
                                      ai.antigem.ui.agents.AgentSetupPrompt(
-@@ -3002,7 +3055,7 @@ fun ChatScreen(
+@@ -3002,7 +3036,7 @@ fun ChatScreen(
                                          secondaryLabel = L.common.serverLogs,
                                          onSecondary = { showLocalServerOutputDialog = true }
                                      )
 -                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
-+                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || isHermesChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
++                                } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.antigem.ui.hermes.isHermesChatOnScreen() || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
                                      ai.antigem.data.remote.SystemStatus.CHECKING_AUTH -> {
                                          ai.antigem.ui.components.NewChatCheckingAuthPromptCard()
                                      }
-@@ -3288,7 +3341,7 @@ fun ChatScreen(
+@@ -3288,7 +3322,7 @@ fun ChatScreen(
                                      if (showWorkingRow) {
                                          item(key = "working_spinner", contentType = "working_spinner") {
                                              ai.antigem.ui.components.AgentWorkingSpinner(
 -                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else if (ai.antigem.ui.dsh.isDshChatOnScreen()) ai.antigem.ui.components.DshAccent else ai.antigem.ui.components.AgyAccent,
-+                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else if (ai.antigem.ui.dsh.isDshChatOnScreen()) ai.antigem.ui.components.DshAccent else if (isHermesChat) ai.antigem.ui.components.HermesAccent else ai.antigem.ui.components.AgyAccent,
++                                                color = if (isClaudeChat) ai.antigem.ui.components.ClaudeAccent else if (isOpenCodeChat) ai.antigem.ui.components.OpenCodeAccent else if (isCodexChat) ai.antigem.ui.components.CodexAccent else if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.components.LocalAccent else if (ai.antigem.ui.dsh.isDshChatOnScreen()) ai.antigem.ui.components.DshAccent else if (ai.antigem.ui.hermes.isHermesChatOnScreen()) ai.antigem.ui.components.HermesAccent else ai.antigem.ui.components.AgyAccent,
                                                  compacting = (isClaudeChat && claudeCompacting) || (isAgyChat && agyCompacting),
                                                  // "Clauding" only in Claude chats
                                                  claude = isClaudeChat,
-@@ -3644,8 +3697,11 @@ fun ChatScreen(
+@@ -3644,8 +3678,11 @@ fun ChatScreen(
                  // Agent prompts docked above the input (both agents): permission requests, then questions
                  val dshPendingNow = viewModel.dshBackend.pendingApprovals.collectAsState().value
                  val dshOnScreen = ai.antigem.ui.dsh.isDshChatOnScreen()
 -                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen) {
 -                    if (dshOnScreen) {
-+                val hermesPendingNow = hermesBackend.pendingApprovals.collectAsState().value
-+                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen, hermesPendingNow, isHermesChat) {
-+                    if (isHermesChat) {
-+                        ai.antigem.ui.hermes.hermesApprovalItems(hermesPendingNow, hermesBackend)
++                val hermesOnScreen = ai.antigem.ui.hermes.isHermesChatOnScreen()
++                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen, hermesOnScreen) {
++                    if (hermesOnScreen) {
++                        ai.antigem.ui.hermes.hermesApprovalItemsOnScreen()
 +                    } else if (dshOnScreen) {
                          ai.antigem.ui.dsh.dshApprovalItems(dshPendingNow, viewModel.dshBackend, messages)
                      } else if (isCodexChat) {
                          ai.antigem.ui.codex.codexApprovalItems(codexPending, viewModel.codexBackend, messages)
-@@ -3671,7 +3727,9 @@ fun ChatScreen(
+@@ -3671,7 +3708,9 @@ fun ChatScreen(
                  ) {
                      ai.antigem.ui.agents.AgentApprovalPanel(
                          items = approvalItems.ifEmpty { lastApprovalItems[0] },
 -                        onAllowAll = if (dshOnScreen) {
-+                        onAllowAll = if (isHermesChat) {
-+                            { hermesPendingNow.forEach { hermesBackend.approve(it.key) } }
++                        onAllowAll = if (hermesOnScreen) {
++                            { ai.antigem.ui.hermes.hermesApproveAllPending() }
 +                        } else if (dshOnScreen) {
                              { dshPendingNow.forEach { viewModel.dshBackend.approve(it.key) } }
                          } else if (isCodexChat) {
                              { codexPending.forEach { viewModel.codexBackend.approve(it.key) } }
-@@ -3682,7 +3740,9 @@ fun ChatScreen(
+@@ -3682,7 +3721,9 @@ fun ChatScreen(
                          } else {
                              { viewModel.approveAllPendingTools(pendingApprovals) }
                          },
 -                        onDenyAll = if (dshOnScreen) {
-+                        onDenyAll = if (isHermesChat) {
-+                            { hermesPendingNow.forEach { hermesBackend.deny(it.key) } }
++                        onDenyAll = if (hermesOnScreen) {
++                            { ai.antigem.ui.hermes.hermesDenyAllPending() }
 +                        } else if (dshOnScreen) {
                              { dshPendingNow.forEach { viewModel.dshBackend.deny(it.key) } }
                          } else if (isCodexChat) {
                              { codexPending.forEach { viewModel.codexBackend.deny(it.key) } }
-@@ -3824,10 +3884,11 @@ fun ChatScreen(
+@@ -3824,10 +3865,11 @@ fun ChatScreen(
                  if (!isReadOnlyChat) ChatInputBar(
                      isOnline = if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
                          else if (ai.antigem.ui.dsh.isDshChatOnScreen()) !ai.antigem.ui.dsh.dshStateOnScreen().isBlocking
-+                        else if (isHermesChat) !hermesState.isBlocking
++                        else if (ai.antigem.ui.hermes.isHermesChatOnScreen()) !ai.antigem.ui.hermes.hermesStateOnScreen().isBlocking
                          else if (isCodexChat) codexState != ai.antigem.data.agent.codex.CodexState.OFFLINE && codexState != ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED && codexState != ai.antigem.data.agent.codex.CodexState.DISABLED && codexState != ai.antigem.data.agent.codex.CodexState.OUTDATED
                          else if (isOpenCodeChat) !openCodeState.isBlocking else if (isClaudeChat) !claudeState.isBlocking else systemConnectionState.canSend,
                      isAuth = when {
 -                        needsApiModel || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen() || isOpenCodeChat -> true
-+                        needsApiModel || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen() || isHermesChat || isOpenCodeChat -> true
++                        needsApiModel || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen() || ai.antigem.ui.hermes.isHermesChatOnScreen() || isOpenCodeChat -> true
                          isCodexChat -> codexState != CodexState.SIGNED_OUT
                          isClaudeChat -> !claudeChatState.needsSignIn
                          else -> systemConnectionState.isAuth
-@@ -3839,6 +3900,12 @@ fun ChatScreen(
+@@ -3839,6 +3881,12 @@ fun ChatScreen(
                          ai.antigem.data.agent.dsh.DshState.DISABLED, ai.antigem.data.agent.dsh.DshState.OUTDATED -> L.chat.screen.restartTheServerToUseDsh
                          else -> L.chat.screen.theServerIsOfflineStartIt
                      }
-+                    else if (isHermesChat) when (hermesState) {
++                    else if (ai.antigem.ui.hermes.isHermesChatOnScreen()) when (ai.antigem.ui.hermes.hermesStateOnScreen()) {
 +                        ai.antigem.data.agent.hermes.HermesState.NOT_INSTALLED -> "Hermes Agent is not installed. Install it from the card above."
 +                        ai.antigem.data.agent.hermes.HermesState.DISABLED, ai.antigem.data.agent.hermes.HermesState.OUTDATED -> "Restart the server to use Hermes."
 +                        ai.antigem.data.agent.hermes.HermesState.INSTALLING -> "Installing Hermes Agent…"
-+                        else -> "Hermes is not ready: ${hermesState.label}"
++                        else -> "Hermes is not ready: ${ai.antigem.ui.hermes.hermesStateOnScreen().label}"
 +                    }
                      else if (isCodexChat) when (codexState) {
                          ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED -> L.chat.screen.codexIsNotInstalledOnThe
                          ai.antigem.data.agent.codex.CodexState.DISABLED, ai.antigem.data.agent.codex.CodexState.OUTDATED -> L.chat.screen.restartTheServerToUseCodex
-@@ -3870,6 +3937,24 @@ fun ChatScreen(
+@@ -3870,6 +3918,12 @@ fun ChatScreen(
                      isStreaming = isActivelyRunning,
                      isBackgroundActive = isBackgroundActive,
                      onSendMessage = { text ->
 +                        // Hermes app commands
-+                        if (isHermesChat && attachments.isEmpty()) {
-+                            val cmd = text.trim().lowercase()
-+                            if (cmd == "/model" || cmd == "/models") {
-+                                openChatModelSelector()
++                        if (attachments.isEmpty() && ai.antigem.ui.hermes.runHermesAppCommand(text, openChatModelSelector) {
 +                                viewModel.clearDraft(activeDraftKey)
 +                                inputState.clearText()
 +                                inputExpanded = false
-+                                return@ChatInputBar
-+                            }
-+                            if (cmd == "/new" || cmd == "/clear") {
-+                                viewModel.startNewChat(ai.antigem.domain.model.AgentKind.HERMES)
-+                                viewModel.clearDraft(activeDraftKey)
-+                                inputState.clearText()
-+                                inputExpanded = false
-+                                return@ChatInputBar
-+                            }
-+                        }
++                            }) return@ChatInputBar
                          // dsh's "/model", "/settings"…: the app's screens
                          if (attachments.isEmpty() && ai.antigem.ui.dsh.runDshAppCommand(text, openChatModelSelector)) {
                              viewModel.clearDraft(activeDraftKey)
-@@ -3929,9 +4014,9 @@ fun ChatScreen(
+@@ -3929,9 +3983,9 @@ fun ChatScreen(
                      onAddAttachment = { viewModel.addAttachment(it) },
                      onAttachClick = { showAttachmentSelector = true },
                      isTranscribingAudio = isTranscribingAudio,
 -                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
 -                    // Claude, Codex, dsh and the on-device chat cannot take audio: a voice note becomes text
 -                    voiceNotesAsText = isClaudeChat || isCodexChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen(),
-+                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || isHermesChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
++                    speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || ai.antigem.ui.hermes.isHermesChatOnScreen() || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
 +                    // Claude, Codex, dsh, Hermes and the on-device chat cannot take audio: a voice note becomes text
-+                    voiceNotesAsText = isClaudeChat || isCodexChat || isHermesChat || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen(),
++                    voiceNotesAsText = isClaudeChat || isCodexChat || ai.antigem.ui.hermes.isHermesChatOnScreen() || ai.antigem.ui.local.isLocalChatOnScreen() || ai.antigem.ui.dsh.isDshChatOnScreen(),
                      // dictation everywhere (the phone or Claude turns speech into text); voice notes (audio the model
                      // hears) only for Antigravity: Claude, Codex, OpenCode and the on-device chat take no audio
                      voiceEnabled = true,
@@ -4536,12 +4505,13 @@ index 1314fe6..ef95696 100644
                      modifier = Modifier.size(15.dp)
 diff --git a/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt b/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt
 new file mode 100644
-index 0000000..76e0ad4
+index 0000000..c251d3f
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,138 @@
 +package ai.antigem.ui.hermes
 +
++import androidx.compose.runtime.collectAsState
 +import androidx.compose.material.icons.Icons
 +import androidx.compose.material.icons.outlined.EditNote
 +import androidx.compose.material.icons.outlined.Search
@@ -4580,6 +4550,103 @@ index 0000000..76e0ad4
 +
 +/** A compact chip for the chat's controls strip (state label). */
 +fun hermesStateChipLabel(state: HermesState): String = state.label
++
++/** The chat on screen is a Hermes chat. */
++@androidx.compose.runtime.Composable
++fun isHermesChatOnScreen(): Boolean =
++    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.activeAgent?.collectAsState()?.value == AgentKind.HERMES
++
++/** The same, outside composition (a click or send handler). */
++fun hermesChatOnScreenNow(): Boolean =
++    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.currentConversation?.value?.agent == AgentKind.HERMES
++
++/** Where Hermes stands, for the chat screen. */
++@androidx.compose.runtime.Composable
++fun hermesStateOnScreen(): HermesState =
++    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.hermesBackend?.state?.collectAsState()?.value ?: HermesState.CHECKING
++
++/** Display name of a Hermes model id for the model pill. */
++fun modelLabelOnScreen(modelId: String): String =
++    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.hermesBackend?.modelLabel(modelId) ?: modelId
++
++/** Permission requests waiting in the Hermes chat on screen. */
++@androidx.compose.runtime.Composable
++fun hermesPendingOnScreen(): List<HermesPending> =
++    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.hermesBackend?.pendingApprovals?.collectAsState()?.value.orEmpty()
++
++/** The approval panel items of the Hermes chat on screen. */
++@androidx.compose.runtime.Composable
++fun hermesApprovalItemsOnScreen(): List<ApprovalItem> {
++    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return emptyList()
++    return hermesApprovalItems(vm.hermesBackend.pendingApprovals.collectAsState().value, vm.hermesBackend)
++}
++
++fun hermesApproveAllPending() {
++    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return
++    vm.hermesBackend.pendingApprovals.value.forEach { vm.hermesBackend.approve(it.key) }
++}
++
++fun hermesDenyAllPending() {
++    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return
++    vm.hermesBackend.pendingApprovals.value.forEach { vm.hermesBackend.deny(it.key) }
++}
++
++/** The setup card a fresh Hermes chat shows while Hermes can't be used (not installed, installing, server off…). */
++@androidx.compose.runtime.Composable
++fun HermesSetupPromptOnScreen(onServerLogs: () -> Unit) {
++    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return
++    val state = hermesStateOnScreen()
++    val backend = vm.hermesBackend
++    val status = backend.status.collectAsState().value
++    val entry = ai.antigem.ui.agents.hermesStatusEntry(
++        state = state,
++        status = status,
++        serverRestarting = false,
++        onSetup = { backend.startCliJob("install") },
++        onRestartServer = {
++            ai.antigem.ui.chat.ChatViewModelHolder.peek()?.getApplication<android.app.Application>()?.let {
++                ai.antigem.data.local.LocalServerManager.restartServer(it)
++            }
++        },
++        onRetry = { backend.retryConnections() }
++    )
++    ai.antigem.ui.agents.AgentSetupPrompt(
++        agent = AgentKind.HERMES,
++        title = when (state) {
++            HermesState.CHECKING -> "Starting Hermes…"
++            HermesState.NOT_INSTALLED -> "Hermes Agent is not installed"
++            HermesState.INSTALLING -> "Installing Hermes Agent…"
++            else -> "Hermes is unavailable"
++        },
++        message = if (state == HermesState.NOT_INSTALLED)
++            "Install Hermes Agent inside the Ubuntu container (one-time download)."
++        else entry.detail ?: state.label,
++        statusColor = entry.color,
++        actionLabel = entry.action?.label,
++        onAction = { entry.action?.onClick?.invoke() },
++        secondaryLabel = if (state == HermesState.CHECKING) null else ai.antigem.i18n.L.common.serverLogs,
++        onSecondary = onServerLogs
++    )
++}
++
++/** A Hermes "/" command of the app ("/model", "/new") from the input bar's click handler. */
++fun runHermesAppCommand(text: String, openModelPicker: () -> Unit, clearInput: () -> Unit): Boolean {
++    if (!hermesChatOnScreenNow()) return false
++    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return false
++    when (text.trim().lowercase()) {
++        "/model", "/models" -> {
++            openModelPicker()
++            clearInput()
++            return true
++        }
++        "/new", "/clear" -> {
++            vm.startNewChat(AgentKind.HERMES)
++            clearInput()
++            return true
++        }
++    }
++    return false
++}
 diff --git a/app/src/main/java/ai/antigem/ui/jarvis/JarvisSettingsScreen.kt b/app/src/main/java/ai/antigem/ui/jarvis/JarvisSettingsScreen.kt
 index 52cf1dd..c810b83 100644
 --- a/app/src/main/java/ai/antigem/ui/jarvis/JarvisSettingsScreen.kt
