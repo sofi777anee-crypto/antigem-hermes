@@ -3,7 +3,7 @@ name: Build AgentX
 on:
   workflow_dispatch:
   push:
-    branches: [build-trigger]
+    branches: [main]
 
 permissions:
   contents: read
