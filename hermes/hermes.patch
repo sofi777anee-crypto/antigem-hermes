@@ -608,17 +608,19 @@ index 0000000..37e0faa
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/install.go b/agy_ide_bridge/pkg/hermes/install.go
 new file mode 100644
-index 0000000..aea14ab
+index 0000000..3f03fa6
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/install.go
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,271 @@
 +package hermes
 +
 +import (
-+	"bufio"
 +	"errors"
 +	"fmt"
++	"os"
 +	"os/exec"
++	"path/filepath"
++	"strings"
 +	"sync"
 +	"time"
 +)
@@ -678,6 +680,120 @@ index 0000000..aea14ab
 +	return job.snapshot(), nil
 +}
 +
++// jobWriter turns a command's stdout/stderr (newline or CR separated) into job log lines.
++type jobWriter struct {
++	job *InstallJob
++	mu  sync.Mutex
++	buf []byte
++}
++
++func (w *jobWriter) Write(p []byte) (int, error) {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	for _, b := range p {
++		if b == '\n' || b == '\r' {
++			if len(w.buf) > 0 {
++				w.job.append(string(w.buf))
++				w.buf = w.buf[:0]
++			}
++			continue
++		}
++		if len(w.buf) < 4096 {
++			w.buf = append(w.buf, b)
++		}
++	}
++	return len(p), nil
++}
++
++func (w *jobWriter) flush() {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	if len(w.buf) > 0 {
++		w.job.append(string(w.buf))
++		w.buf = w.buf[:0]
++	}
++}
++
++// runLogged runs cmd and streams every output line into the install job.
++func runLogged(job *InstallJob, cmd *exec.Cmd) error {
++	w := &jobWriter{job: job}
++	cmd.Stdout = w
++	cmd.Stderr = w
++	err := cmd.Run()
++	w.flush()
++	return err
++}
++
++// replaceEnv returns env with the given keys replaced (rather than duplicated).
++func replaceEnv(env []string, overrides map[string]string) []string {
++	out := make([]string, 0, len(env)+len(overrides))
++	for _, kv := range env {
++		k, _, _ := strings.Cut(kv, "=")
++		if _, ok := overrides[k]; ok {
++			continue
++		}
++		out = append(out, kv)
++	}
++	for k, v := range overrides {
++		out = append(out, k+"="+v)
++	}
++	return out
++}
++
++// termuxEnv is the app's Termux-like Linux environment (where apt-get / proot-distro live).
++func (m *Manager) termuxEnv() []string {
++	prefix := m.termuxPrefix()
++	overrides := map[string]string{
++		"PREFIX":             prefix,
++		"HOME":               m.HomeDir,
++		"PATH":               filepath.Join(m.HomeDir, ".local", "bin") + ":" + filepath.Join(prefix, "bin") + ":" + filepath.Join(prefix, "bin", "applets") + ":/system/bin:/system/xbin",
++		"TMPDIR":             filepath.Join(prefix, "tmp"),
++		"TERM":               "xterm-256color",
++		"COLORTERM":          "truecolor",
++		"TERMUX_VERSION":     "0.118.0",
++		"TERMUX_APK_RELEASE": "GITHUB",
++		"ANDROID_DATA":       "/data",
++		"ANDROID_ROOT":       "/system",
++		"LANG":               "en_US.UTF-8",
++		"LC_ALL":             "en_US.UTF-8",
++		"DEBIAN_FRONTEND":    "noninteractive",
++	}
++	// e.g. /data/user/0/my.gemapp1/files/usr -> my.gemapp1
++	if i := strings.Index(prefix, "/files/"); i > 0 {
++		overrides["TERMUX_MAIN_PACKAGE_NAME"] = filepath.Base(prefix[:i])
++	}
++	return replaceEnv(os.Environ(), overrides)
++}
++
++// termuxCommand builds a command running a shell script in the app's Termux-like environment.
++// The bridge itself runs in a terminal with that environment; setting it explicitly keeps apt/dpkg
++// working even when the bridge was started another way.
++func (m *Manager) termuxCommand(script string) *exec.Cmd {
++	prefix := m.termuxPrefix()
++	shell := filepath.Join(prefix, "bin", "bash")
++	if fi, err := os.Stat(shell); err != nil || fi.IsDir() {
++		shell = filepath.Join(prefix, "bin", "sh")
++	}
++	cmd := exec.Command(shell, "-lc", script)
++	cmd.Env = m.termuxEnv()
++	if fi, err := os.Stat(m.HomeDir); err == nil && fi.IsDir() {
++		cmd.Dir = m.HomeDir
++	}
++	return cmd
++}
++
++// ubuntuScriptCommand runs a shell script inside the Ubuntu container with a clean environment.
++// proot-distro appends the app's Termux bin (with its bionic python) to PATH; PATH is reset inside the
++// container so Hermes only sees Ubuntu's tools and its own glibc runtime.
++func (m *Manager) ubuntuScriptCommand(proot, script string) *exec.Cmd {
++	cmd := exec.Command(proot, "login", ubuntuContainer, "--",
++		"env", "-i", "HOME=/root", "PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
++		"LANG=C.UTF-8", "TERM=xterm", "DEBIAN_FRONTEND=noninteractive",
++		"HERMES_HOME="+hermesInstallDir, "bash", "-lc", script)
++	cmd.Env = m.termuxEnv()
++	return cmd
++}
++
 +func (m *Manager) runInstall(job *InstallJob) {
 +	defer func() {
 +		job.mu.Lock()
@@ -695,70 +811,65 @@ index 0000000..aea14ab
 +		fail(1, "In-app installation is only available in the Android app's Linux environment.")
 +		return
 +	}
++
++	// 1. proot-distro is not part of the minimal environment: install it first (the same package the REA page uses).
++	if m.prootDistro() == "" {
++		job.append("Installing proot-distro in the app's Linux environment...")
++		keep := "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
++		script := "dpkg --configure -a >/dev/null 2>&1; apt-get update -q && apt-get install -y -q " + keep + " proot-distro"
++		if err := runLogged(job, m.termuxCommand(script)); err != nil {
++			fail(1, "Could not install proot-distro: "+err.Error())
++			return
++		}
++		if m.prootDistro() == "" {
++			fail(127, "proot-distro is still not available after installation.")
++			return
++		}
++		job.append("✓ proot-distro installed")
++	}
 +	proot := m.prootDistro()
 +	if proot == "" {
 +		fail(127, "proot-distro is not installed in the app's Linux environment.")
 +		return
 +	}
 +
-+	// 1. Make sure the Ubuntu container exists.
++	// 2. Make sure the Ubuntu 24.04 container exists.
 +	if m.ubuntuRootfs() == "" {
 +		job.append("Installing the Ubuntu 24.04 container (one-time, downloaded)...")
-+		cmd := exec.Command(proot, "install", "ubuntu")
-+		cmd.Env = append(cmd.Environ(), "DEBIAN_FRONTEND=noninteractive")
-+		if out, err := cmd.CombinedOutput(); err != nil {
-+			fail(1, "Could not install the Ubuntu container: "+err.Error()+"\n"+string(out))
++		cmd := m.termuxCommand("proot-distro install " + ubuntuContainer)
++		if err := runLogged(job, cmd); err != nil {
++			fail(1, "Could not install the Ubuntu container: "+err.Error())
++			return
++		}
++		if m.ubuntuRootfs() == "" {
++			fail(1, "proot-distro finished but the Ubuntu container was not found.")
 +			return
 +		}
 +		job.append("✓ Ubuntu container installed")
 +	}
 +
-+	// 2. Run Hermes' official installer inside the container (non-interactive, no browser/desktop).
-+	// proot-distro appends the app's Termux bin (with its bionic python) to PATH. Remove it inside the container:
-+	// otherwise Hermes' bootstrap picks that python up and stages its bionic runtime, which cannot run here.
++	// 3. Install the base tools Hermes' installer needs, then run Hermes' official installer inside the
++	// container (non-interactive, no browser/desktop). A fresh proot-distro Ubuntu rootfs has no curl or git.
 +	script := "export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; " +
++		"dpkg --configure -a >/dev/null 2>&1; " +
++		"apt-get update -q && apt-get install -y -q --no-install-recommends " +
++		"-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ca-certificates curl git xz-utils && " +
 +		"curl -fsSL https://hermesagent.com/install.sh | bash -s -- " +
 +		"--non-interactive --skip-browser --skip-computer-use --no-gateway-service"
 +	job.append("Installing Hermes Agent inside Ubuntu (this can take several minutes)...")
-+	cmd := exec.Command(proot, "login", ubuntuContainer, "--",
-+		"env", "-i", "HOME=/root", "PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
-+		"LANG=C.UTF-8", "TERM=xterm",
-+		"HERMES_HOME="+hermesInstallDir, "bash", "-lc", script)
-+	stdout, err := cmd.StdoutPipe()
-+	if err != nil {
-+		fail(1, err.Error())
-+		return
-+	}
-+	cmd.Stderr = cmd.Stdout
-+	if err := cmd.Start(); err != nil {
-+		fail(1, "Could not start the installer: "+err.Error())
-+		return
-+	}
-+	sc := bufio.NewScanner(stdout)
-+	sc.Buffer(make([]byte, 64<<10), 1<<20)
-+	for sc.Scan() {
-+		job.append(sc.Text())
-+	}
-+	err = cmd.Wait()
-+	if err != nil {
++	cmd := m.ubuntuScriptCommand(proot, script)
++	if err := runLogged(job, cmd); err != nil {
 +		code := 1
 +		var exitErr *exec.ExitError
 +		if errors.As(err, &exitErr) {
 +			code = exitErr.ExitCode()
 +		}
-+		job.mu.Lock()
-+		job.ExitCode = &code
-+		job.mu.Unlock()
-+		job.append(fmt.Sprintf("✗ Hermes installation failed (%v)", err))
++		fail(code, fmt.Sprintf("Hermes installation failed (%v)", err))
 +		return
 +	}
 +	if !m.Installed() {
-+		// The installer usually publishes ~/.local/bin/hermes; accept the checkout binary as well.
-+		root := m.ubuntuRootfs()
-+		if root == "" || m.prootHermesBinary() == "" {
-+			fail(1, "The installer finished but the hermes command was not found.")
-+			return
-+		}
++		fail(1, "The installer finished but the hermes command was not found.")
++		return
 +	}
 +	job.append("✓ Hermes Agent is installed")
 +	code := 0
@@ -1867,10 +1978,10 @@ index 0000000..a1ecbc6
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 new file mode 100644
-index 0000000..50b4a93
+index 0000000..90c428a
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
-@@ -0,0 +1,919 @@
+@@ -0,0 +1,924 @@
 +package ai.antigem.data.agent.hermes
 +
 +import android.app.Application
@@ -2775,8 +2886,13 @@ index 0000000..50b4a93
 +            val done = _cliJob.value
 +            if (done?.exit_code == 0) {
 +                _toasts.tryEmit("Hermes Agent installed")
-+            } else if (done?.running == false) {
-+                _toasts.tryEmit("Hermes installation failed (see the log)")
++            } else if (done != null && done.running == false) {
++                val tail = done.log.trimEnd().lines().lastOrNull { it.isNotBlank() }?.take(180)
++                val why = when (done.exit_code) {
++                    null -> "Hermes installation failed"
++                    else -> "Hermes installation failed (exit ${done.exit_code})"
++                }
++                _toasts.tryEmit(why + (tail?.let { ": $it" } ?: ""))
 +            }
 +            refreshStatus()
 +            if (_state.value == HermesState.READY) {
@@ -3804,7 +3920,7 @@ index e62ce7a..af3bb2f 100644
      LOCAL
  }
 diff --git a/app/src/main/java/ai/antigem/ui/agents/AgentStatusUi.kt b/app/src/main/java/ai/antigem/ui/agents/AgentStatusUi.kt
-index 5c527a8..787c24c 100644
+index 5c527a8..36a9f0e 100644
 --- a/app/src/main/java/ai/antigem/ui/agents/AgentStatusUi.kt
 +++ b/app/src/main/java/ai/antigem/ui/agents/AgentStatusUi.kt
 @@ -306,6 +306,40 @@ fun dshStatusEntry(
@@ -3859,6 +3975,27 @@ index 5c527a8..787c24c 100644
      Box(
          modifier = modifier
              .a11yMinTouchTarget(talkBackOn)
+@@ -561,7 +596,8 @@ fun AgentSetupPrompt(
+     actionLabel: String? = null,
+     onAction: () -> Unit = {},
+     secondaryLabel: String? = null,
+-    onSecondary: () -> Unit = {}
++    onSecondary: () -> Unit = {},
++    extraContent: (@Composable () -> Unit)? = null
+ ) {
+     val accent = agent.accent()
+     Column(
+@@ -586,6 +622,10 @@ fun AgentSetupPrompt(
+             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+             lineHeight = 20.sp
+         )
++        if (extraContent != null) {
++            Spacer(Modifier.height(16.dp))
++            extraContent()
++        }
+         if (actionLabel != null) {
+             Spacer(Modifier.height(20.dp))
+             androidx.compose.material3.Button(
 diff --git a/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt b/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt
 index 2cbd397..8be2d6f 100644
 --- a/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt
@@ -4657,13 +4794,30 @@ index 1314fe6..ef95696 100644
                      modifier = Modifier.size(15.dp)
 diff --git a/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt b/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt
 new file mode 100644
-index 0000000..c251d3f
+index 0000000..a81255b
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,194 @@
 +package ai.antigem.ui.hermes
 +
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
 +import androidx.compose.material.icons.Icons
 +import androidx.compose.material.icons.outlined.EditNote
 +import androidx.compose.material.icons.outlined.Search
@@ -4750,6 +4904,13 @@ index 0000000..c251d3f
 +    val state = hermesStateOnScreen()
 +    val backend = vm.hermesBackend
 +    val status = backend.status.collectAsState().value
++    val job = backend.cliJob.collectAsState().value
++    val log = job?.log?.trimEnd().orEmpty()
++    val running = state == HermesState.INSTALLING || job?.running == true
++    val showLog = log.isNotBlank() && (running || job?.exit_code != null)
++    val extra: (@Composable () -> Unit)? = if (!showLog) null else {
++        { HermesInstallLogBox(log, running, job?.exit_code) }
++    }
 +    val entry = ai.antigem.ui.agents.hermesStatusEntry(
 +        state = state,
 +        status = status,
@@ -4777,8 +4938,40 @@ index 0000000..c251d3f
 +        actionLabel = entry.action?.label,
 +        onAction = { entry.action?.onClick?.invoke() },
 +        secondaryLabel = if (state == HermesState.CHECKING) null else ai.antigem.i18n.L.common.serverLogs,
-+        onSecondary = onServerLogs
++        onSecondary = onServerLogs,
++        extraContent = extra
 +    )
++}
++
++/** The last lines of the install job, so a failed install or a slow download is visible on the setup card. */
++@Composable
++private fun HermesInstallLogBox(log: String, running: Boolean, exitCode: Int?) {
++    val tail = remember(log) { log.lines().takeLast(10).joinToString("\n") }
++    Column(Modifier.fillMaxWidth()) {
++        Text(
++            when {
++                running -> "Install log (running…)"
++                exitCode != null && exitCode != 0 -> "Install log (failed, exit $exitCode)"
++                else -> "Install log"
++            },
++            fontSize = 11.sp,
++            color = MaterialTheme.colorScheme.onSurfaceVariant
++        )
++        Spacer(Modifier.height(6.dp))
++        Text(
++            tail,
++            fontFamily = FontFamily.Monospace,
++            fontSize = 10.5.sp,
++            lineHeight = 14.sp,
++            color = Color(0xFFD7D3E8),
++            maxLines = 12,
++            overflow = TextOverflow.Ellipsis,
++            modifier = Modifier
++                .fillMaxWidth()
++                .background(Color(0xFF17131F), RoundedCornerShape(10.dp))
++                .padding(10.dp)
++        )
++    }
 +}
 +
 +/** A Hermes "/" command of the app ("/model", "/new") from the input bar's click handler. */
