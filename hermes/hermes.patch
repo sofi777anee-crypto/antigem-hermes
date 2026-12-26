@@ -608,10 +608,10 @@ index 0000000..37e0faa
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/install.go b/agy_ide_bridge/pkg/hermes/install.go
 new file mode 100644
-index 0000000..d81afff
+index 0000000..5119db6
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/install.go
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,157 @@
 +package hermes
 +
 +import (
@@ -718,7 +718,8 @@ index 0000000..d81afff
 +		"--non-interactive --skip-browser --skip-computer-use --no-gateway-service"
 +	job.append("Installing Hermes Agent inside Ubuntu (this can take several minutes)...")
 +	cmd := exec.Command(proot, "login", ubuntuContainer, "--",
-+		"env", "HOME=/root", "PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
++		"env", "-i", "HOME=/root", "PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
++		"LANG=C.UTF-8", "TERM=xterm",
 +		"HERMES_HOME="+hermesInstallDir, "bash", "-lc", script)
 +	stdout, err := cmd.StdoutPipe()
 +	if err != nil {
@@ -770,10 +771,10 @@ index 0000000..d81afff
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/manager.go b/agy_ide_bridge/pkg/hermes/manager.go
 new file mode 100644
-index 0000000..52b4ad6
+index 0000000..cb7bbe1
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/manager.go
-@@ -0,0 +1,872 @@
+@@ -0,0 +1,874 @@
 +// Package hermes runs Nous Research's Hermes Agent (https://github.com/NousResearch/hermes-agent)
 +// through its ACP (Agent Client Protocol) stdio server for the app.
 +//
@@ -1052,9 +1053,11 @@ index 0000000..52b4ad6
 +				"-w", dir,
 +				ubuntuContainer,
 +				"--",
-+				"env",
++				"env", "-i",
 +				"HOME=/root",
 +				"PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
++				"LANG=C.UTF-8",
++				"TERM=xterm-256color",
 +				"HERMES_HOME=" + hermesInstallDir,
 +				containerBin, "acp",
 +			}
