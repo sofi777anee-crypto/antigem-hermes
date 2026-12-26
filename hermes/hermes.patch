@@ -1857,10 +1857,10 @@ index 0000000..a1ecbc6
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 new file mode 100644
-index 0000000..26500dd
+index 0000000..50b4a93
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
-@@ -0,0 +1,917 @@
+@@ -0,0 +1,919 @@
 +package ai.antigem.data.agent.hermes
 +
 +import android.app.Application
@@ -2591,19 +2591,21 @@ index 0000000..26500dd
 +
 +    // ------------------------------------------------------------------ models
 +
-+    suspend fun refreshModels() {
++    fun refreshModels() {
 +        if (_state.value != HermesState.READY) return
 +        _isRefreshingModels.value = true
 +        _modelsError.value = null
-+        try {
-+            val cur = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES }
-+            if (cur != null && cur.id.startsWith(NEW_PREFIX)) {
-+                createSession(cur)
++        backendScope.launch {
++            try {
++                val cur = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES }
++                if (cur != null && cur.id.startsWith(NEW_PREFIX)) {
++                    createSession(cur)
++                }
++            } catch (e: Exception) {
++                _modelsError.value = e.message
++            } finally {
++                _isRefreshingModels.value = false
 +            }
-+        } catch (e: Exception) {
-+            _modelsError.value = e.message
-+        } finally {
-+            _isRefreshingModels.value = false
 +        }
 +    }
 +
