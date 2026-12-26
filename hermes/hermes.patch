@@ -608,10 +608,10 @@ index 0000000..37e0faa
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/install.go b/agy_ide_bridge/pkg/hermes/install.go
 new file mode 100644
-index 0000000..390eef3
+index 0000000..d81afff
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/install.go
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,156 @@
 +package hermes
 +
 +import (
@@ -619,7 +619,6 @@ index 0000000..390eef3
 +	"errors"
 +	"fmt"
 +	"os/exec"
-+	"strings"
 +	"sync"
 +	"time"
 +)
