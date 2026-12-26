@@ -608,10 +608,10 @@ index 0000000..37e0faa
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/install.go b/agy_ide_bridge/pkg/hermes/install.go
 new file mode 100644
-index 0000000..5119db6
+index 0000000..aea14ab
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/install.go
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,160 @@
 +package hermes
 +
 +import (
@@ -714,7 +714,10 @@ index 0000000..5119db6
 +	}
 +
 +	// 2. Run Hermes' official installer inside the container (non-interactive, no browser/desktop).
-+	script := "curl -fsSL https://hermesagent.com/install.sh | bash -s -- " +
++	// proot-distro appends the app's Termux bin (with its bionic python) to PATH. Remove it inside the container:
++	// otherwise Hermes' bootstrap picks that python up and stages its bionic runtime, which cannot run here.
++	script := "export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; " +
++		"curl -fsSL https://hermesagent.com/install.sh | bash -s -- " +
 +		"--non-interactive --skip-browser --skip-computer-use --no-gateway-service"
 +	job.append("Installing Hermes Agent inside Ubuntu (this can take several minutes)...")
 +	cmd := exec.Command(proot, "login", ubuntuContainer, "--",
@@ -771,10 +774,10 @@ index 0000000..5119db6
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/manager.go b/agy_ide_bridge/pkg/hermes/manager.go
 new file mode 100644
-index 0000000..cb7bbe1
+index 0000000..b9f835b
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/manager.go
-@@ -0,0 +1,874 @@
+@@ -0,0 +1,876 @@
 +// Package hermes runs Nous Research's Hermes Agent (https://github.com/NousResearch/hermes-agent)
 +// through its ACP (Agent Client Protocol) stdio server for the app.
 +//
@@ -1047,6 +1050,8 @@ index 0000000..cb7bbe1
 +			proot := m.prootDistro()
 +			// Bind the app's home at the same absolute path so the workspace path Hermes sees is the one the app uses.
 +			bind := m.HomeDir + ":" + m.HomeDir
++			// proot-distro appends the app's Termux bin to PATH (with its bionic python); strip it inside
++			// the container so Hermes only ever sees Ubuntu's tools and its own glibc runtime.
 +			a := []string{
 +				"login",
 +				"-b", bind,
@@ -1055,11 +1060,11 @@ index 0000000..cb7bbe1
 +				"--",
 +				"env", "-i",
 +				"HOME=/root",
-+				"PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
++				"PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 +				"LANG=C.UTF-8",
 +				"TERM=xterm-256color",
 +				"HERMES_HOME=" + hermesInstallDir,
-+				containerBin, "acp",
++				"bash", "-lc", `export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; exec "$0" "$@"`, containerBin, "acp",
 +			}
 +			return proot, a, dir, nil
 +		}
