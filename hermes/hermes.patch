@@ -3729,7 +3729,7 @@ index 2cbd397..8be2d6f 100644
          AgentKind.LOCAL,
          L.common.onDevice,
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
-index 5508a2f..6245d14 100644
+index 5508a2f..6220f61 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 +++ b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 @@ -450,8 +450,10 @@ fun ChatScreen(
@@ -3858,21 +3858,22 @@ index 5508a2f..6245d14 100644
                                                  compacting = (isClaudeChat && claudeCompacting) || (isAgyChat && agyCompacting),
                                                  // "Clauding" only in Claude chats
                                                  claude = isClaudeChat,
-@@ -3644,8 +3678,11 @@ fun ChatScreen(
+@@ -3644,8 +3678,12 @@ fun ChatScreen(
                  // Agent prompts docked above the input (both agents): permission requests, then questions
                  val dshPendingNow = viewModel.dshBackend.pendingApprovals.collectAsState().value
                  val dshOnScreen = ai.antigem.ui.dsh.isDshChatOnScreen()
 -                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen) {
 -                    if (dshOnScreen) {
 +                val hermesOnScreen = ai.antigem.ui.hermes.isHermesChatOnScreen()
-+                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen, hermesOnScreen) {
++                val hermesApprovalItemsNow = ai.antigem.ui.hermes.hermesApprovalItemsOnScreen()
++                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen, hermesOnScreen, hermesApprovalItemsNow) {
 +                    if (hermesOnScreen) {
-+                        ai.antigem.ui.hermes.hermesApprovalItemsOnScreen()
++                        hermesApprovalItemsNow
 +                    } else if (dshOnScreen) {
                          ai.antigem.ui.dsh.dshApprovalItems(dshPendingNow, viewModel.dshBackend, messages)
                      } else if (isCodexChat) {
                          ai.antigem.ui.codex.codexApprovalItems(codexPending, viewModel.codexBackend, messages)
-@@ -3671,7 +3708,9 @@ fun ChatScreen(
+@@ -3671,7 +3709,9 @@ fun ChatScreen(
                  ) {
                      ai.antigem.ui.agents.AgentApprovalPanel(
                          items = approvalItems.ifEmpty { lastApprovalItems[0] },
@@ -3883,7 +3884,7 @@ index 5508a2f..6245d14 100644
                              { dshPendingNow.forEach { viewModel.dshBackend.approve(it.key) } }
                          } else if (isCodexChat) {
                              { codexPending.forEach { viewModel.codexBackend.approve(it.key) } }
-@@ -3682,7 +3721,9 @@ fun ChatScreen(
+@@ -3682,7 +3722,9 @@ fun ChatScreen(
                          } else {
                              { viewModel.approveAllPendingTools(pendingApprovals) }
                          },
@@ -3894,7 +3895,7 @@ index 5508a2f..6245d14 100644
                              { dshPendingNow.forEach { viewModel.dshBackend.deny(it.key) } }
                          } else if (isCodexChat) {
                              { codexPending.forEach { viewModel.codexBackend.deny(it.key) } }
-@@ -3824,10 +3865,11 @@ fun ChatScreen(
+@@ -3824,10 +3866,11 @@ fun ChatScreen(
                  if (!isReadOnlyChat) ChatInputBar(
                      isOnline = if (ai.antigem.ui.local.isLocalChatOnScreen()) ai.antigem.ui.local.localStateOnScreen() == ai.antigem.data.agent.local.LocalState.READY
                          else if (ai.antigem.ui.dsh.isDshChatOnScreen()) !ai.antigem.ui.dsh.dshStateOnScreen().isBlocking
@@ -3907,7 +3908,7 @@ index 5508a2f..6245d14 100644
                          isCodexChat -> codexState != CodexState.SIGNED_OUT
                          isClaudeChat -> !claudeChatState.needsSignIn
                          else -> systemConnectionState.isAuth
-@@ -3839,6 +3881,12 @@ fun ChatScreen(
+@@ -3839,6 +3882,12 @@ fun ChatScreen(
                          ai.antigem.data.agent.dsh.DshState.DISABLED, ai.antigem.data.agent.dsh.DshState.OUTDATED -> L.chat.screen.restartTheServerToUseDsh
                          else -> L.chat.screen.theServerIsOfflineStartIt
                      }
@@ -3920,7 +3921,7 @@ index 5508a2f..6245d14 100644
                      else if (isCodexChat) when (codexState) {
                          ai.antigem.data.agent.codex.CodexState.NOT_INSTALLED -> L.chat.screen.codexIsNotInstalledOnThe
                          ai.antigem.data.agent.codex.CodexState.DISABLED, ai.antigem.data.agent.codex.CodexState.OUTDATED -> L.chat.screen.restartTheServerToUseCodex
-@@ -3870,6 +3918,12 @@ fun ChatScreen(
+@@ -3870,6 +3919,12 @@ fun ChatScreen(
                      isStreaming = isActivelyRunning,
                      isBackgroundActive = isBackgroundActive,
                      onSendMessage = { text ->
@@ -3933,7 +3934,7 @@ index 5508a2f..6245d14 100644
                          // dsh's "/model", "/settings"…: the app's screens
                          if (attachments.isEmpty() && ai.antigem.ui.dsh.runDshAppCommand(text, openChatModelSelector)) {
                              viewModel.clearDraft(activeDraftKey)
-@@ -3929,9 +3983,9 @@ fun ChatScreen(
+@@ -3929,9 +3984,9 @@ fun ChatScreen(
                      onAddAttachment = { viewModel.addAttachment(it) },
                      onAttachClick = { showAttachmentSelector = true },
                      isTranscribingAudio = isTranscribingAudio,
