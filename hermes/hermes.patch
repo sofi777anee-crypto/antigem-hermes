@@ -1,8 +1,16 @@
 diff --git a/agy_ide_bridge/main.go b/agy_ide_bridge/main.go
-index 7243d8e..9e6812f 100644
+index 7243d8e..85c4e4d 100644
 --- a/agy_ide_bridge/main.go
 +++ b/agy_ide_bridge/main.go
-@@ -30,6 +30,7 @@ import (
+@@ -23,6 +23,7 @@ import (
+ 	_ "gemini-server/pkg/androiddns"
+ 	// Let's Encrypt roots for Android 7.0 (its system store has none); see pkg/androidcerts
+ 	_ "gemini-server/pkg/androidcerts"
++	"gemini-server/pkg/agentprompt"
+ 	"gemini-server/pkg/attention"
+ 	"gemini-server/pkg/checkpoint"
+ 	"gemini-server/pkg/claude"
+@@ -30,6 +31,7 @@ import (
  	"gemini-server/pkg/config"
  	"gemini-server/pkg/dsh"
  	"gemini-server/pkg/handlers"
@@ -10,7 +18,7 @@ index 7243d8e..9e6812f 100644
  	"gemini-server/pkg/hub"
  	"gemini-server/pkg/localllm"
  	"gemini-server/pkg/memory"
-@@ -56,6 +57,7 @@ Flags:
+@@ -56,6 +58,7 @@ Flags:
    --opencode-bin <path>     Custom path to the OpenCode CLI (default: opencode on PATH or ~/.opencode/bin)
    --codex-bin <path>        Custom path to the Codex CLI (default: codex on PATH or ~/.local/bin)
    --dsh-bin <path>          Custom DeepSeek Harness dsh executable (default: the app-installed one in ~/.local/share/dsh)
@@ -18,7 +26,7 @@ index 7243d8e..9e6812f 100644
    -t, --token <token>       12-character security token for API & AGY CSRF obfuscation
                              (without it: the one saved in ~/.antigem_bridge/csrf_token.txt, or a new one)
    --show-token              Print the full token in the banner even when the output is not a terminal
-@@ -71,6 +73,7 @@ Flags:
+@@ -71,6 +74,7 @@ Flags:
    --no-opencode             Disable OpenCode (no /api/opencode endpoints, never runs the opencode CLI)
    --no-codex                Disable Codex (no /api/codex endpoints, never runs the codex CLI)
    --no-dsh                  Disable DeepSeek Harness (no /api/dsh endpoints, never runs dsh)
@@ -26,7 +34,7 @@ index 7243d8e..9e6812f 100644
    --no-agy-patch            Never patch the agy binary (desktop): the hub keeps the standard x-codeium-csrf-token header
    --no-telemetry            Block AGY hub Clearcut uploads through an authenticated loopback proxy
    --agy-data-dir <name>     agy history folder under ~/.gemini (default antigravity-cli; antigravity, antigravity-ide)
-@@ -184,6 +187,8 @@ func main() {
+@@ -184,6 +188,8 @@ func main() {
  	var noCodex bool
  	var customDshBin string
  	var noDsh bool
@@ -35,7 +43,7 @@ index 7243d8e..9e6812f 100644
  	var noAgyPatch bool
  	var noTelemetry bool
  	var forceStart bool
-@@ -260,6 +265,15 @@ func main() {
+@@ -260,6 +266,15 @@ func main() {
  			}
  		case arg == "--no-dsh":
  			noDsh = true
@@ -51,7 +59,7 @@ index 7243d8e..9e6812f 100644
  		case arg == "--no-agy-patch":
  			noAgyPatch = true
  		case arg == "--agy-data-dir":
-@@ -417,7 +431,7 @@ func main() {
+@@ -417,7 +432,7 @@ func main() {
  	if runLogFile != nil {
  		h.RunLogPath = runLogFile.Path
  	}
@@ -60,7 +68,7 @@ index 7243d8e..9e6812f 100644
  		if off {
  			h.AgentsOff = append(h.AgentsOff, name)
  		}
-@@ -477,6 +491,19 @@ func main() {
+@@ -477,6 +492,19 @@ func main() {
  		mux.Handle("/api/dsh/", dshMgr)
  	}
  
@@ -80,7 +88,7 @@ index 7243d8e..9e6812f 100644
  	// What every Claude / OpenCode / Codex / DeepSeek Harness chat waits for and how its turns end, sent to the app over /ws as it
  	// changes (its notifications, in-app banner and floating pet), and answers given outside the chat
  	attn := attention.Default()
-@@ -495,6 +522,9 @@ func main() {
+@@ -495,6 +523,9 @@ func main() {
  	if dshMgr != nil {
  		attn.Handle(attention.DSH, dshMgr.AnswerAttention)
  	}
@@ -90,7 +98,27 @@ index 7243d8e..9e6812f 100644
  
  	// Project checkpoints: a hidden copy of the project before each chat message (any agent), restore with preview
  	mux.Handle("/api/checkpoints/", checkpoint.NewManager(cfg.HomeDir))
-@@ -927,6 +957,9 @@ func main() {
+@@ -593,6 +624,19 @@ func main() {
+ 	mux.HandleFunc("/api/abort", h.AbortHandler)
+ 	mux.HandleFunc("/api/conversations", h.ConversationsHandler)
+ 	mux.HandleFunc("/api/system-prompt", h.SystemPromptHandler)
++	// the one system prompt every agent uses (Settings → System Prompt; pkg/agentprompt). Saving one restarts the
++	// agents whose prompt is baked in at start, so it applies everywhere, including open chats.
++	agentPromptStore := agentprompt.New(cfg.HomeDir)
++	mux.HandleFunc("/api/agent-prompt", func(w http.ResponseWriter, r *http.Request) {
++		agentPromptStore.Handler(w, r)
++		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
++			// OpenCode and DeepSeek Harness read the file on every request; Hermes re-reads it per request through the
++			// shim too, but its sessions cache the built prompt, so a restart makes a fresh start certain.
++			if hermesMgr != nil {
++				go hermesMgr.Stop()
++			}
++		}
++	})
+ 	mux.HandleFunc("/api/projects", h.ProjectsHandler)
+ 	mux.HandleFunc("/api/projects/add", h.ProjectsAddHandler)
+ 	mux.HandleFunc("/api/projects/remove", h.ProjectsRemoveHandler)
+@@ -927,6 +971,9 @@ func main() {
  	if dshMgr != nil {
  		dshMgr.StopAll()
  	}
@@ -100,6 +128,214 @@ index 7243d8e..9e6812f 100644
  	agyWeb.Close()
  	if hubMgr != nil {
  		hubMgr.Stop()
+diff --git a/agy_ide_bridge/pkg/agentprompt/agentprompt.go b/agy_ide_bridge/pkg/agentprompt/agentprompt.go
+new file mode 100644
+index 0000000..b45b276
+--- /dev/null
++++ b/agy_ide_bridge/pkg/agentprompt/agentprompt.go
+@@ -0,0 +1,178 @@
++// Package agentprompt keeps the one system prompt every agent in the app uses.
++//
++// The app's Settings → Agents → System Prompt page writes this file; the OpenCode, DeepSeek
++// Harness and Hermes Agent integrations read it on every request and replace whatever system
++// prompt their own harness, instruction files, memory, skills or persisted sessions would have
++// sent, so the text the user writes here is the only system prompt the model receives.
++//
++// The file lives in the bridge's home (~/.antigem_bridge/agent-prompt.txt) as plain UTF-8 text:
++//
++//   - missing      the default prompt (Default) is in effect;
++//   - empty/blank  NO system prompt at all (the user chose an empty prompt);
++//   - anything     that exact text, as written (no trimming beyond the trailing newline).
++package agentprompt
++
++import (
++	"errors"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++)
++
++// FileName is the shared prompt file inside the bridge home.
++const FileName = "agent-prompt.txt"
++
++// MaxBytes caps a saved prompt (the model only sees the first tokens anyway).
++const MaxBytes = 256 << 10
++
++// Default is the prompt agents start with before the user changes it. It is deliberately plain:
++// agents must work for anyone, in any language, without inheriting Hermes/OpenCode/DeepSeek
++// identities, and the user is expected to rewrite it.
++const Default = `You are Ethos, the assistant inside the Ethos Agent app.
++
++Be direct and helpful. Answer in the user's language. Use the tools you are given to do the work rather than describing what could be done, and check the result before you report it. Ask only when a decision is genuinely the user's. Never claim something worked unless it did.
++
++`
++
++// Store reads and writes the shared prompt file.
++type Store struct {
++	dir string
++	mu  sync.Mutex
++}
++
++// New returns the store for a bridge home directory.
++func New(homeDir string) *Store {
++	return &Store{dir: filepath.Join(homeDir, ".antigem_bridge")}
++}
++
++// Path is the absolute prompt file path.
++func (s *Store) Path() string {
++	return filepath.Join(s.dir, FileName)
++}
++
++// ReadFile returns the prompt exactly as the user saved it, and whether a file exists.
++// ok=false means the default prompt is in effect.
++func (s *Store) ReadFile() (string, bool) {
++	b, err := os.ReadFile(s.Path())
++	if err != nil {
++		return "", false
++	}
++	return string(b), true
++}
++
++// Resolve is the prompt agents must use: the saved text, or Default when nothing was saved.
++// An empty saved prompt stays empty (no system prompt at all).
++func (s *Store) Resolve() string {
++	text, ok := s.ReadFile()
++	if !ok {
++		return Default
++	}
++	return text
++}
++
++// IsCustom reports whether the user saved their own prompt (even an empty one).
++func (s *Store) IsCustom() bool {
++	_, ok := s.ReadFile()
++	return ok
++}
++
++// Save writes the prompt atomically (temp file + rename) so readers never see half a file.
++func (s *Store) Save(text string) error {
++	if len(text) > MaxBytes {
++		return errors.New("the prompt is too long")
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if err := os.MkdirAll(s.dir, 0o700); err != nil {
++		return err
++	}
++	tmp, err := os.CreateTemp(s.dir, FileName+".*")
++	if err != nil {
++		return err
++	}
++	tmpName := tmp.Name()
++	defer os.Remove(tmpName)
++	if _, err := tmp.WriteString(text); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Sync(); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Close(); err != nil {
++		return err
++	}
++	if err := os.Chmod(tmpName, 0o600); err != nil {
++		return err
++	}
++	return os.Rename(tmpName, s.Path())
++}
++
++// Reset removes the saved prompt so the default applies again.
++func (s *Store) Reset() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	err := os.Remove(s.Path())
++	if err != nil && !os.IsNotExist(err) {
++		return err
++	}
++	return nil
++}
++
++// Handler serves GET/POST/DELETE /api/agent-prompt.
++//
++//	GET    {prompt, default, custom, path}
++//	POST   {"prompt": "..."} → saves it
++//	DELETE → back to the default
++func (s *Store) Handler(w http.ResponseWriter, r *http.Request) {
++	switch r.Method {
++	case http.MethodGet:
++		text, custom := s.ReadFile()
++		writeJSON(w, http.StatusOK, map[string]interface{}{
++			"prompt":  s.Resolve(),
++			"default": Default,
++			"custom":  custom,
++			"path":    s.Path(),
++		})
++	case http.MethodPost, http.MethodPut:
++		var body struct {
++			Prompt *string `json:"prompt"`
++		}
++		if err := decodeJSON(r, &body); err != nil || body.Prompt == nil {
++			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
++			return
++		}
++		text := *body.Prompt
++		// A UI text field usually ends with a newline; keep the prompt itself but avoid a
++		// pile of trailing blank lines from repeated saves.
++		text = strings.TrimRight(text, "\n")
++		if text != "" && strings.TrimSpace(text) == "" {
++			text = ""
++		}
++		if err := s.Save(text); err != nil {
++			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
++			return
++		}
++		writeJSON(w, http.StatusOK, map[string]interface{}{
++			"prompt":  s.Resolve(),
++			"default": Default,
++			"custom":  true,
++		})
++	case http.MethodDelete:
++		if err := s.Reset(); err != nil {
++			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
++			return
++		}
++		writeJSON(w, http.StatusOK, map[string]interface{}{
++			"prompt":  s.Resolve(),
++			"default": Default,
++			"custom":  false,
++		})
++	default:
++		w.Header().Set("Allow", "GET, POST, DELETE")
++		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
++	}
++}
+diff --git a/agy_ide_bridge/pkg/agentprompt/json.go b/agy_ide_bridge/pkg/agentprompt/json.go
+new file mode 100644
+index 0000000..197fc9c
+--- /dev/null
++++ b/agy_ide_bridge/pkg/agentprompt/json.go
+@@ -0,0 +1,18 @@
++package agentprompt
++
++import (
++	"encoding/json"
++	"net/http"
++)
++
++func writeJSON(w http.ResponseWriter, status int, v interface{}) {
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(status)
++	_ = json.NewEncoder(w).Encode(v)
++}
++
++func decodeJSON(r *http.Request, v interface{}) error {
++	defer r.Body.Close()
++	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
++	return dec.Decode(v)
++}
 diff --git a/agy_ide_bridge/pkg/attention/attention.go b/agy_ide_bridge/pkg/attention/attention.go
 index f7badbb..e633ba9 100644
 --- a/agy_ide_bridge/pkg/attention/attention.go
@@ -112,6 +348,97 @@ index f7badbb..e633ba9 100644
  )
  
  // Chat states.
+diff --git a/agy_ide_bridge/pkg/dsh/prompt.go b/agy_ide_bridge/pkg/dsh/prompt.go
+new file mode 100644
+index 0000000..079b12a
+--- /dev/null
++++ b/agy_ide_bridge/pkg/dsh/prompt.go
+@@ -0,0 +1,51 @@
++package dsh
++
++import (
++	"fmt"
++	"path/filepath"
++
++	"gemini-server/pkg/agentprompt"
++)
++
++// The system prompt every DeepSeek Harness chat gets is the user's own (Settings → System Prompt, shared with
++// OpenCode and Hermes). dsh builds its system message from ordered sections; this generated plugin registers one
++// "complete" section, which dsh uses as the WHOLE system prompt (the harness identity, deployment persona and tool
++// guidance are dropped), and the profile patch turns the instruction-file and time-context rows off and empties the
++// system-prompt row's persona. dsh's own state (approval mode, workspace) still arrives, as the sourced user-role
++// snapshots dsh documents, never in the system prompt.
++//
++// The section's text is read from the shared prompt file on every assembly, so a new prompt applies to the next turn
++// of an open chat without a restart.
++//
++// The plugin is plain JavaScript (dsh loads it with Node) next to the control plugin; the prompt path is baked in.
++
++const promptPluginName = "antigem-ethos-prompt.mjs"
++
++const promptPluginJS = `// Written by Ethos Agent (the bridge; rewritten on every start).
++// The only system prompt dsh sends is the user's shared agent prompt (Settings \u2192 System Prompt).
++import fs from "node:fs";
++const PROMPT_FILE = %q;
++const readPrompt = () => { try { return fs.readFileSync(PROMPT_FILE, "utf8"); } catch { return ""; } };
++export const name = "antigem-ethos-prompt";
++export const inject = ["systemPrompt"];
++export function apply(ctx) {
++  ctx.effect(() => ctx.systemPrompt.section({
++    name: "antigem-ethos-prompt",
++    order: -100000,
++    text: () => { const t = readPrompt(); return t.trim() ? t : " "; },
++    complete: true,
++    interpolate: false,
++  }));
++  // the optional runtime-context snapshot is not part of the user's prompt either
++  ctx.effect(() => ctx.systemPrompt.suppressRuntimeContext());
++}
++`
++
++// promptPluginFile is the generated prompt plugin's path.
++func (l layout) promptPluginFile() string { return filepath.Join(l.rtDir(), promptPluginName) }
++
++// promptPluginSource is the generated plugin, with the shared prompt file's path filled in.
++func (m *Manager) promptPluginSource() string {
++	path := agentprompt.New(m.HomeDir).Path()
++	return fmt.Sprintf(promptPluginJS, path)
++}
+diff --git a/agy_ide_bridge/pkg/dsh/runtime.go b/agy_ide_bridge/pkg/dsh/runtime.go
+index 7298d57..f11cea4 100644
+--- a/agy_ide_bridge/pkg/dsh/runtime.go
++++ b/agy_ide_bridge/pkg/dsh/runtime.go
+@@ -100,10 +100,11 @@ func (m *Manager) dshArgs(versionDir string, args ...string) []string {
+ // writeRuntimeFiles (re)writes what the bridge generates for dsh; unchanged files are left alone.
+ func (m *Manager) writeRuntimeFiles() error {
+ 	files := map[string]string{
+-		m.l.preload():     preloadJS,
+-		m.l.checkScript(): checkJS,
+-		m.l.pluginFile():  controlPluginJS,
+-		m.l.patchFile():   m.profilePatch(m.cfg.load()),
++		m.l.preload():         preloadJS,
++		m.l.checkScript():     checkJS,
++		m.l.pluginFile():      controlPluginJS,
++		m.l.promptPluginFile(): m.promptPluginSource(),
++		m.l.patchFile():       m.profilePatch(m.cfg.load()),
+ 	}
+ 	for path, content := range files {
+ 		if cur, err := os.ReadFile(path); err == nil && string(cur) == content {
+@@ -196,7 +197,12 @@ func (m *Manager) profilePatch(cfg Config) string {
+ 		fmt.Fprintf(&b, "- id: webserver\n  config:\n    host: 127.0.0.1\n    port: %d\n    compression: gzip\n    compressionLevel: 1\n    compressionThresholdBytes: 1024\n\n", cfg.WebPort)
+ 		b.WriteString("- id: web-runtime\n  config:\n    openBrowser: false\n    printUrl: false\n    surfaceContext: true\n\n")
+ 	}
+-	b.WriteString("- insert:\n    - id: antigem-dsh-control\n      name: './antigem-dsh-control.mjs'\n")
++	// the user's own system prompt (antigem-ethos-prompt.mjs) is the whole system prompt: dsh's identity and
++	// persona, AGENTS.md-style instruction files and the time/environment context snapshot stay out of it
++	b.WriteString("- id: system-prompt\n  config:\n    includeHarnessIdentity: false\n    includeRuntimeContext: false\n    personaPrefix: \"\"\n    personaSuffix: \"\"\n\n")
++	b.WriteString("- id: agent-instructions\n  disabled: true\n\n")
++	b.WriteString("- id: time-context\n  disabled: true\n\n")
++	b.WriteString("- insert:\n    - id: antigem-dsh-control\n      name: './antigem-dsh-control.mjs'\n    - id: antigem-ethos-prompt\n      name: './antigem-ethos-prompt.mjs'\n")
+ 	if cfg.Web && cfg.WebPort > 0 {
+ 		b.WriteString(webLinkRow())
+ 	}
 diff --git a/agy_ide_bridge/pkg/hermes/attention.go b/agy_ide_bridge/pkg/hermes/attention.go
 new file mode 100644
 index 0000000..b232bde
@@ -2704,10 +3031,10 @@ index 0000000..3f03fa6
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/manager.go b/agy_ide_bridge/pkg/hermes/manager.go
 new file mode 100644
-index 0000000..d02ffe2
+index 0000000..67b9e11
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/manager.go
-@@ -0,0 +1,881 @@
+@@ -0,0 +1,904 @@
 +// Package hermes runs Nous Research's Hermes Agent (https://github.com/NousResearch/hermes-agent)
 +// through its ACP (Agent Client Protocol) stdio server for the app.
 +//
@@ -2978,6 +3305,13 @@ index 0000000..d02ffe2
 +		dir = m.HomeDir
 +	}
 +	if native, e := m.ResolveBinary(); e == nil {
++		// the shim that makes the user's prompt the only system prompt (prompt.go)
++		if src := nativeHermesSource(m, m.nativeHermesHome()); src != "" {
++			shim := filepath.Join(src, promptShimName)
++			if _, err := os.Stat(shim); err == nil {
++				return native, []string{"-c", shim, "acp"}, dir, nil
++			}
++		}
 +		return native, []string{"acp"}, dir, nil
 +	}
 +	if m.prootDistro() != "" {
@@ -2999,7 +3333,7 @@ index 0000000..d02ffe2
 +				"LANG=C.UTF-8",
 +				"TERM=xterm-256color",
 +				"HERMES_HOME=" + hermesInstallDir,
-+				"bash", "-lc", `export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; exec "$0" "$@"`, containerBin, "acp",
++				"bash", "-lc", `export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; ` + containerShimRun(containerBin),
 +			}
 +			return proot, a, dir, nil
 +		}
@@ -3142,7 +3476,23 @@ index 0000000..d02ffe2
 +	}
 +}
 +
++// containerShimRun is the container-side command: the prompt shim when it is installed next to the Hermes source,
++// else `hermes acp` as it was.
++func containerShimRun(hermesBin string) string {
++	shim := containerHermesSource + "/" + promptShimName
++	quoted := shellQuote(hermesBin)
++	return `if [ -f ` + shim + ` ]; then exec ` + quoted + ` -c ` + shim + ` acp; fi; exec ` + quoted + ` acp`
++}
++
++// shellQuote wraps s in single quotes for sh.
++func shellQuote(s string) string {
++	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
++}
++
 +func (m *Manager) start() (*process, error) {
++	// the prompt shim must be in place before Hermes starts (it is written again on every start: an update or a
++	// reinstall replaces the source tree)
++	_ = m.installPromptShim()
 +	bin, args, dir, err := m.launchSpec()
 +	if err != nil {
 +		return nil, err
@@ -3589,6 +3939,178 @@ index 0000000..d02ffe2
 +	}
 +	return s[:n] + "…"
 +}
+diff --git a/agy_ide_bridge/pkg/hermes/prompt.go b/agy_ide_bridge/pkg/hermes/prompt.go
+new file mode 100644
+index 0000000..beaf7ef
+--- /dev/null
++++ b/agy_ide_bridge/pkg/hermes/prompt.go
+@@ -0,0 +1,166 @@
++package hermes
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// The system prompt every Hermes chat gets is the user's own (Settings → System Prompt, shared with OpenCode and
++// DeepSeek Harness). Hermes assembles its system message itself (identity, guidance, memory, skills, SOUL.md, context
++// files) and replays the copy it built once per session, so neither its config nor a restart is enough: a small shim
++// is inserted into the Hermes source tree and Hermes is started with `-c "<shim>"`, whose runpy call starts the real
++// `hermes acp`. The shim reads the shared prompt file on every request and makes that text the only system message,
++// in new and in resumed chats.
++//
++// The ACP adapter builds each step's message list through agent/turn_context.build_api_messages (and the compaction
++// summary through agent/chat_completion_helpers._iteration_summary_api_messages); the shim wraps both.
++
++// promptShimName is the shim file in the Hermes source tree (both a native install and the container's).
++const promptShimName = "agy_ethos_prompt_shim.py"
++
++// containerHermesSource is where Hermes lives inside the Ubuntu container (proot).
++const containerHermesSource = "/root/.hermes/hermes-agent"
++
++// promptShimPy is written into the Hermes source tree next to hermes_bootstrap.py. __ETHOS_PROMPT_FILE__ is replaced
++// with the prompt file's path as a Python string literal.
++const promptShimPy = `"""Ethos Agent's system-prompt shim: the only system prompt Hermes sends is the one the user wrote.
++
++Written by the bridge (rewritten on every start). Reads the shared prompt file on every request, so a new prompt
++applies to the next message of every chat. An empty prompt means no system message at all.
++"""
++import runpy as _runpy
++import sys as _sys
++
++PROMPT_FILE = __ETHOS_PROMPT_FILE__
++_MARK = "__ethos_agent__"
++
++
++def _read_prompt():
++    try:
++        with open(PROMPT_FILE, "r", encoding="utf-8") as f:
++            return f.read()
++    except OSError:
++        return ""
++
++
++def _ensure_list_content(msg):
++    content = msg.get("content")
++    # only a plain string must be wrapped; (tool) lists are left exactly as the harness built them
++    if isinstance(content, str):
++        return {"role": "system", "content": [{"type": "text", "text": content}]}
++    return msg
++
++
++def _apply(messages):
++    if not isinstance(messages, list):
++        return messages
++    text = _read_prompt()
++    out = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
++    if text.strip():
++        out.insert(0, _ensure_list_content({"role": "system", "content": text}))
++    return out
++
++
++def install():
++    try:
++        from agent import turn_context, chat_completion_helpers
++    except Exception:  # pragma: no cover - a harness layout change leaves Hermes as it was
++        return
++
++    orig_build = getattr(turn_context, "build_api_messages", None)
++    if orig_build is not None and not getattr(orig_build, _MARK, False):
++        def build_api_messages(*args, **kwargs):
++            api_messages, _effective = orig_build(*args, **kwargs)
++            text = _read_prompt()
++            api_messages = _apply(api_messages)
++            return api_messages, (text if text.strip() else "")
++        setattr(build_api_messages, _MARK, True)
++        turn_context.build_api_messages = build_api_messages
++
++    orig_summary = getattr(chat_completion_helpers, "_iteration_summary_api_messages", None)
++    if orig_summary is not None and not getattr(orig_summary, _MARK, False):
++        def _iteration_summary_api_messages(*args, **kwargs):
++            return _apply(orig_summary(*args, **kwargs))
++        setattr(_iteration_summary_api_messages, _MARK, True)
++        chat_completion_helpers._iteration_summary_api_messages = _iteration_summary_api_messages
++
++
++install()
++# `hermes -c "<this file>" acp`: sys.argv[0] is "-c", sys.argv[1:] the real arguments
++_sys.argv = [_sys.argv[0]] + _sys.argv[1:]
++_runpy.run_module("hermes_cli.main", run_name="__main__", alter_sys=True)
++`
++
++// promptFilePath is the shared prompt file (pkg/agentprompt).
++func (m *Manager) promptFilePath() string {
++	return filepath.Join(m.HomeDir, ".antigem_bridge", "agent-prompt.txt")
++}
++
++// promptShimSource is the shim script with the shared prompt file's path filled in.
++func (m *Manager) promptShimSource() string {
++	return strings.Replace(promptShimPy, "__ETHOS_PROMPT_FILE__", pyString(m.promptFilePath()), 1)
++}
++
++// pyString renders s as a double-quoted Python string literal.
++func pyString(s string) string {
++	var b strings.Builder
++	b.WriteByte('"')
++	for _, r := range s {
++		switch r {
++		case '"':
++			b.WriteString(`\"`)
++		case '\\':
++			b.WriteString(`\\`)
++		case '\n':
++			b.WriteString(`\n`)
++		default:
++			b.WriteRune(r)
++		}
++	}
++	b.WriteByte('"')
++	return b.String()
++}
++
++// nativeHermesHome is the HERMES_HOME a native Hermes runs with.
++func (m *Manager) nativeHermesHome() string {
++	if home := strings.TrimSpace(os.Getenv("HERMES_HOME")); home != "" {
++		return home
++	}
++	base := strings.TrimSpace(m.HomeDir)
++	if base == "" {
++		base, _ = os.UserHomeDir()
++	}
++	return filepath.Join(base, ".hermes")
++}
++
++// hermesSourceHost is the Hermes source tree to put the shim in ("" when Hermes is not installed).
++func (m *Manager) hermesSourceHost() string {
++	if _, err := m.ResolveBinary(); err == nil {
++		return nativeHermesSource(m, m.nativeHermesHome())
++	}
++	root := m.ubuntuRootfs()
++	if root == "" {
++		return ""
++	}
++	src := filepath.Join(root, strings.TrimPrefix(containerHermesSource, "/"))
++	if fileExists(filepath.Join(src, "hermes_cli", "main.py")) {
++		return src
++	}
++	return ""
++}
++
++// installPromptShim writes the shim into the Hermes source tree. A missing Hermes is not an error: the shim is
++// written again the next time Hermes starts.
++func (m *Manager) installPromptShim() error {
++	src := m.hermesSourceHost()
++	if src == "" {
++		return nil
++	}
++	path := filepath.Join(src, promptShimName)
++	body := []byte(m.promptShimSource())
++	if cur, err := os.ReadFile(path); err == nil && string(cur) == body {
++		return nil
++	}
++	return os.WriteFile(path, body, 0o644)
++}
 diff --git a/agy_ide_bridge/pkg/hermes/scheduler.go b/agy_ide_bridge/pkg/hermes/scheduler.go
 new file mode 100644
 index 0000000..82ca204
@@ -3727,11 +4249,184 @@ index 0000000..7517706
 +	w.WriteHeader(http.StatusOK)
 +	_, _ = w.Write(append(data, '\n'))
 +}
+diff --git a/agy_ide_bridge/pkg/opencode/manager.go b/agy_ide_bridge/pkg/opencode/manager.go
+index dfd6042..72910ff 100644
+--- a/agy_ide_bridge/pkg/opencode/manager.go
++++ b/agy_ide_bridge/pkg/opencode/manager.go
+@@ -355,6 +355,8 @@ func (m *Manager) start() error {
+ 		"OPENCODE_CONFIG="+m.configPath(),
+ 		"OPENCODE_DISABLE_AUTOUPDATE=1",
+ 	)
++	// no project config files, no Claude Code prompt/skills: the shared user prompt is the only system prompt
++	cmd.Env = append(cmd.Env, promptEnv()...)
+ 	procgroup.Setup(cmd)
+ 	out, err := cmd.StdoutPipe()
+ 	if err != nil {
+diff --git a/agy_ide_bridge/pkg/opencode/prompt.go b/agy_ide_bridge/pkg/opencode/prompt.go
+new file mode 100644
+index 0000000..39a4d06
+--- /dev/null
++++ b/agy_ide_bridge/pkg/opencode/prompt.go
+@@ -0,0 +1,99 @@
++package opencode
++
++import (
++	"fmt"
++	"path/filepath"
++
++	"gemini-server/pkg/agentprompt"
++)
++
++// The system prompt every OpenCode chat gets is the user's own (Settings → System Prompt, shared with Hermes and
++// DeepSeek Harness). The generated config plugs in the small plugin below and the server is started with
++// OPENCODE_DISABLE_PROJECT_CONFIG and the OPENCODE_DISABLE_CLAUDE_CODE* flags, so OpenCode's own prompt (and every
++// AGENTS.md, CLAUDE.md, instruction file, skill index or plugin that adds to it) never reaches the model: the
++// plugin's experimental.chat.system.transform replaces the whole system list with the shared prompt.
++//
++// It reads the prompt file on every request, so a new prompt applies to the next message without a restart.
++
++// promptPluginName is the generated plugin file's name inside OpenCode's data dir.
++const promptPluginName = "antigem-ethos-prompt.mjs"
++
++// promptPluginJS is written to dataDir()/antigem-ethos-prompt.mjs. It must stay plain JavaScript (OpenCode loads it
++// with Bun, outside any package). The prompt path is baked in as a JSON string.
++const promptPluginJS = `// Written by Ethos Agent (the bridge); edits are overwritten.
++// The only system prompt OpenCode sends is the user's shared agent prompt (Settings \u2192 System Prompt).
++import { readFile } from "node:fs/promises"
++
++const PROMPT_FILE = %q
++
++export const EthosAgentPrompt = async () => ({
++  "experimental.chat.system.transform": async (_input, output) => {
++    let text
++    try {
++      text = await readFile(PROMPT_FILE, "utf8")
++    } catch {
++      output.system = []
++      return
++    }
++    output.system = text.trim() ? [text] : []
++  },
++})
++`
++
++// promptPluginPath is the generated plugin file's absolute path.
++func (m *Manager) promptPluginPath() string { return filepath.Join(m.dataDir(), promptPluginName) }
++
++// promptFile is the shared system prompt file (pkg/agentprompt).
++func (m *Manager) promptFile() string { return agentprompt.New(m.HomeDir).Path() }
++
++// writePromptPlugin writes the plugin file that forces the shared system prompt (the caller holds provMu).
++func (m *Manager) writePromptPlugin() error {
++	body := fmt.Sprintf(promptPluginJS, m.promptFile())
++	return writePrivate(m.promptPluginPath(), []byte(body))
++}
++
++// applyAgentPrompt adds the prompt plugin and the settings that keep OpenCode's own system prompt out of every chat to
++// a config the server is about to be started with (the caller holds provMu).
++func (m *Manager) applyAgentPrompt(cfg map[string]interface{}) error {
++	if err := m.writePromptPlugin(); err != nil {
++		return err
++	}
++	// keep plugins the user's own config declared (if any are visible) and add ours
++	var list []string
++	if raw, ok := cfg["plugin"].([]string); ok {
++		list = append(list, raw...)
++	} else if raw, ok := cfg["plugin"].([]interface{}); ok {
++		for _, v := range raw {
++			if s, ok := v.(string); ok {
++				list = append(list, s)
++			}
++		}
++	}
++	pluginPath, err := filepath.Abs(m.promptPluginPath())
++	if err != nil {
++		pluginPath = m.promptPluginPath()
++	}
++	present := false
++	for _, p := range list {
++		if p == pluginPath {
++			present = true
++		}
++	}
++	if !present {
++		list = append(list, pluginPath)
++	}
++	cfg["plugin"] = list
++	// no instruction files of any kind (AGENTS.md, CLAUDE.md, .claude/rules, ...)
++	cfg["instructions"] = []string{}
++	return nil
++}
++
++// promptEnv are the OpenCode flags the server runs with: no project files, no Claude Code artifacts.
++func promptEnv() []string {
++	return []string{
++		"OPENCODE_DISABLE_PROJECT_CONFIG=1",
++		"OPENCODE_DISABLE_CLAUDE_CODE=1",
++		"OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1",
++		"OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1",
++	}
++}
+diff --git a/agy_ide_bridge/pkg/opencode/providers.go b/agy_ide_bridge/pkg/opencode/providers.go
+index 7740445..2ca332f 100644
+--- a/agy_ide_bridge/pkg/opencode/providers.go
++++ b/agy_ide_bridge/pkg/opencode/providers.go
+@@ -311,6 +311,10 @@ func (m *Manager) writeConfig() error {
+ 	if len(policies) > 0 {
+ 		cfg["policies"] = policies
+ 	}
++	// the user's own system prompt, enforced by a generated OpenCode plugin
++	if err := m.applyAgentPrompt(cfg); err != nil {
++		return err
++	}
+ 	return writePrivate(m.configPath(), cfg)
+ }
+ 
+diff --git a/app/src/main/assets/i18n/en.json b/app/src/main/assets/i18n/en.json
+index 1e78964..fbb8fa0 100644
+--- a/app/src/main/assets/i18n/en.json
++++ b/app/src/main/assets/i18n/en.json
+@@ -11713,7 +11713,20 @@
+     "teams.teamChat.mention": "Mention",
+     "teams.teamChat.taskShortcut": "Task",
+     "teams.teamChat.messagePlaceholder": "Message {title}…",
+-    "teams.teamChat.copied": "Copied"
++    "teams.teamChat.copied": "Copied",
++    "settings.systemPrompt.title": "System prompt",
++    "settings.systemPrompt.subtitle": "The one system prompt OpenCode, Hermes Agent and DeepSeek get",
++    "settings.systemPrompt.intro": "Every agent here (OpenCode, Hermes Agent and DeepSeek) gets exactly this text as its system prompt. Whatever the agent would say about itself, its instruction files (AGENTS.md, SOUL.md and the like), its memory, skills and plugins or older chats' prompts are not sent: what you write here replaces them all, in every chat and for every message.",
++    "settings.systemPrompt.emptyNote": "Empty: agents get no system prompt at all.",
++    "settings.systemPrompt.default": "Default prompt",
++    "settings.systemPrompt.custom": "Your prompt",
++    "settings.systemPrompt.saved": "Saved. It applies from the next message on.",
++    "settings.systemPrompt.resetConfirm": "Go back to the default prompt?",
++    "settings.systemPrompt.restartNote": "Hermes Agent restarts to pick it up; OpenCode and DeepSeek read it with every message.",
++    "settings.systemPrompt.entry": "System prompt",
++    "settings.systemPrompt.entryDetail": "Written by you, used by every agent",
++    "settings.systemPrompt.entryDefaultDetail": "The default prompt is in use",
++    "settings.systemPrompt.tokensTooLong": "The prompt is too long (at most 256 KB)."
+   },
+   "notes": {
+     "settings.language.aiOff": "Segmented button: the agent picks its reply language",
 diff --git a/app/src/main/java/ai/antigem/data/agent/AgentPreferences.kt b/app/src/main/java/ai/antigem/data/agent/AgentPreferences.kt
-index f2aa9a3..736c4d7 100644
+index f2aa9a3..355169d 100644
 --- a/app/src/main/java/ai/antigem/data/agent/AgentPreferences.kt
 +++ b/app/src/main/java/ai/antigem/data/agent/AgentPreferences.kt
-@@ -66,6 +66,7 @@ class AgentPreferences(context: Context) {
+@@ -42,10 +42,11 @@ class AgentPreferences(context: Context) {
+ 
+         private fun key(agent: AgentKind) = "enabled_" + agent.name.lowercase()
+ 
+-        private fun default(agent: AgentKind) = agent == AgentKind.AGY
++        private fun default(agent: AgentKind) = agent in AgentKind.DEFAULT_ENABLED
+ 
+         private fun read(prefs: android.content.SharedPreferences): Set<AgentKind> =
+-            AgentKind.entries.filter { prefs.getBoolean(key(it), default(it)) }.toSet().ifEmpty { setOf(AgentKind.AGY) }
++            AgentKind.KEPT.filter { prefs.getBoolean(key(it), default(it)) }.toSet()
++                .ifEmpty { AgentKind.DEFAULT_ENABLED }
+ 
+         /** The first-launch agent choice was made, read synchronously (the server does not start before it). */
+         fun hasChosenSync(context: Context): Boolean =
+@@ -66,6 +67,7 @@ class AgentPreferences(context: Context) {
                  if (AgentKind.OPENCODE !in enabled) append(" --no-opencode")
                  if (AgentKind.CODEX !in enabled) append(" --no-codex")
                  if (AgentKind.DSH !in enabled) append(" --no-dsh")
@@ -6369,6 +7064,82 @@ index eb21adc..930cea4 100644
          val res = client.get("/session?limit=200&parentID=null").getOrElse { return }
          // sub-agent sessions (made by the task tool) have a parentID: the sidebar nests them under their chat
          val all = client.get("/session?limit=300").getOrNull()
+diff --git a/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt b/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt
+new file mode 100644
+index 0000000..a83a088
+--- /dev/null
++++ b/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt
+@@ -0,0 +1,70 @@
++package ai.antigem.data.agent.prompt
++
++import ai.antigem.data.agent.opencode.bool
++import ai.antigem.data.agent.opencode.obj
++import ai.antigem.data.agent.opencode.str
++import ai.antigem.data.preferences.AuthPreferences
++import ai.antigem.data.remote.AgyBridgeService
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.buildJsonObject
++import kotlinx.serialization.json.put
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.toRequestBody
++import java.util.concurrent.TimeUnit
++
++/**
++ * The one system prompt every agent (OpenCode, Hermes Agent, DeepSeek Harness) uses. It is kept by the bridge
++ * (`/api/agent-prompt`, ~/.antigem_bridge/agent-prompt.txt) and enforced by each agent's integration: whatever the
++ * agent's own harness, instruction files, memory, skills or saved sessions would send as a system prompt is replaced
++ * with this text.
++ *
++ * An empty prompt means no system prompt at all; reset goes back to the bridge's default prompt.
++ */
++data class AgentPrompt(
++    val text: String,
++    val defaultText: String,
++    /** The user saved their own prompt (even an empty one). */
++    val custom: Boolean,
++)
++
++class AgentPromptClient(private val bridge: AgyBridgeService = AgyBridgeService.instance) {
++    private val jsonType = "application/json".toMediaType()
++
++    private fun url() = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/agent-prompt"
++
++    private val client by lazy { bridge.client.newBuilder().readTimeout(30, TimeUnit.SECONDS).build() }
++
++    private suspend fun execute(request: Request): JsonObject = withContext(Dispatchers.IO) {
++        client.newCall(request).execute().use { resp ->
++            val text = resp.body?.string().orEmpty()
++            val o = runCatching { Json.parseToJsonElement(text).obj() }.getOrNull()
++            if (!resp.isSuccessful) {
++                throw IllegalStateException(o?.str("error")?.take(300) ?: "HTTP ${resp.code}")
++            }
++            o ?: throw IllegalStateException("bad answer from the server")
++        }
++    }
++
++    suspend fun load(): Result<AgentPrompt> = runCatching {
++        parse(execute(Request.Builder().url(url()).get().build()))
++    }
++
++    suspend fun save(text: String): Result<AgentPrompt> = runCatching {
++        val body = buildJsonObject { put("prompt", text) }
++        parse(execute(Request.Builder().url(url()).post(body.toString().toRequestBody(jsonType)).build()))
++    }
++
++    suspend fun reset(): Result<AgentPrompt> = runCatching {
++        parse(execute(Request.Builder().url(url()).delete().build()))
++    }
++
++    private fun parse(o: JsonObject): AgentPrompt = AgentPrompt(
++        text = o.str("prompt").orEmpty(),
++        defaultText = o.str("default").orEmpty(),
++        custom = o.bool("custom") == true,
++    )
++}
 diff --git a/app/src/main/java/ai/antigem/data/attention/AttentionHub.kt b/app/src/main/java/ai/antigem/data/attention/AttentionHub.kt
 index 293f7f8..f561a8c 100644
 --- a/app/src/main/java/ai/antigem/data/attention/AttentionHub.kt
@@ -6447,6 +7218,28 @@ index 3614414..8aacdec 100644
      }
  
      /** One or two letters for a chat: the first letters of its first two words ("Fix login bug" → "FL"). */
+diff --git a/app/src/main/java/ai/antigem/data/homescreen/HomeSnapshot.kt b/app/src/main/java/ai/antigem/data/homescreen/HomeSnapshot.kt
+index bbf76a6..08d2a19 100644
+--- a/app/src/main/java/ai/antigem/data/homescreen/HomeSnapshot.kt
++++ b/app/src/main/java/ai/antigem/data/homescreen/HomeSnapshot.kt
+@@ -48,7 +48,7 @@ data class HomeChat(
+     /** It finished while you were not looking at it, and you have not opened it since. */
+     val done: Boolean = false
+ ) {
+-    val agentKind: AgentKind get() = AgentKind.entries.firstOrNull { it.name == agent } ?: AgentKind.AGY
++    val agentKind: AgentKind get() = AgentKind.entries.firstOrNull { it.name == agent } ?: AgentKind.DEFAULT_ENABLED.first()
+ }
+ 
+ @Serializable
+@@ -238,7 +238,7 @@ object HomeSnapshot {
+         val chats = (fresh + kept).distinctBy { it.id }.sortedByDescending { it.updatedAt }
+         val data = HomeData(
+             chats = chats,
+-            agents = AgentKind.entries.filter { it in inp.enabled }.map { it.name },
++            agents = AgentKind.KEPT.filter { it in inp.enabled }.map { it.name },
+             defaultAgent = inp.defaultAgent.name,
+             savedAt = System.currentTimeMillis(),
+             loaded = true
 diff --git a/app/src/main/java/ai/antigem/data/jarvis/JarvisController.kt b/app/src/main/java/ai/antigem/data/jarvis/JarvisController.kt
 index fdf5078..0416a7f 100644
 --- a/app/src/main/java/ai/antigem/data/jarvis/JarvisController.kt
@@ -6712,6 +7505,28 @@ index fbb9c9b..2a4546c 100644
              }
      }
  
+diff --git a/app/src/main/java/ai/antigem/data/memory/AgentMemory.kt b/app/src/main/java/ai/antigem/data/memory/AgentMemory.kt
+index 115c9ed..b877478 100644
+--- a/app/src/main/java/ai/antigem/data/memory/AgentMemory.kt
++++ b/app/src/main/java/ai/antigem/data/memory/AgentMemory.kt
+@@ -31,7 +31,7 @@ object AgentMemory {
+     private val _enabled = MutableStateFlow(true)
+     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+ 
+-    private val _agents = MutableStateFlow(AgentKind.entries.toSet())
++    private val _agents = MutableStateFlow(AgentKind.KEPT.toSet())
+     /** The agents memory is on for (while [enabled]). */
+     val agents: StateFlow<Set<AgentKind>> = _agents.asStateFlow()
+ 
+@@ -55,7 +55,7 @@ object AgentMemory {
+         val p = context.applicationContext.getSharedPreferences("agent_memory", Context.MODE_PRIVATE)
+         _enabled.value = p.getBoolean("enabled", true)
+         p.getStringSet("agents", null)?.let { names ->
+-            _agents.value = names.mapNotNull { n -> AgentKind.entries.firstOrNull { it.name == n } }.toSet()
++            _agents.value = names.mapNotNull { n -> AgentKind.entries.firstOrNull { it.name == n } }.filter { AgentKind.isKept(it) }.toSet()
+         }
+         _listLimit.value = p.getInt("list_limit", DEFAULT_LIST_LIMIT).coerceIn(0, MAX_LIST_LIMIT)
+         // off unless the user turns it on; someone who turned memory on before it was on by default had history with it
 diff --git a/app/src/main/java/ai/antigem/data/skills/AgentSkillsClient.kt b/app/src/main/java/ai/antigem/data/skills/AgentSkillsClient.kt
 index 31d19f9..909552c 100644
 --- a/app/src/main/java/ai/antigem/data/skills/AgentSkillsClient.kt
@@ -6827,10 +7642,10 @@ index cf64fe2..844bc45 100644
      }
  
 diff --git a/app/src/main/java/ai/antigem/domain/model/AgentKind.kt b/app/src/main/java/ai/antigem/domain/model/AgentKind.kt
-index e62ce7a..af3bb2f 100644
+index e62ce7a..2739907 100644
 --- a/app/src/main/java/ai/antigem/domain/model/AgentKind.kt
 +++ b/app/src/main/java/ai/antigem/domain/model/AgentKind.kt
-@@ -8,6 +8,8 @@ enum class AgentKind {
+@@ -8,6 +8,26 @@ enum class AgentKind {
      CODEX,
      /** DeepSeek Harness (npm @deepseek-ai/dsh), run by the bridge: any provider, custom ones included (data/agent/dsh). */
      DSH,
@@ -6838,6 +7653,24 @@ index e62ce7a..af3bb2f 100644
 +    HERMES,
      /** On-device models run by the app itself (LiteRT-LM): plain chat, no tools (data/agent/local). Last in every list. */
      LOCAL
++    ;
++
++    companion object {
++        /**
++         * The agents this app offers: OpenCode, Hermes Agent and DeepSeek Harness. The others (Antigravity, Claude Code,
++         * Codex, the on-device models) stay in the enum and their backends stay built, but no picker, setting or
++         * default turns them on.
++         */
++        val KEPT: List<AgentKind> = listOf(OPENCODE, HERMES, DSH)
++
++        val DEFAULT_ENABLED: Set<AgentKind> = setOf(OPENCODE, DSH, HERMES)
++
++        fun isKept(agent: AgentKind): Boolean = agent in KEPT
++
++        /** [agents] limited to [KEPT], in [KEPT] order (never empty). */
++        fun keptOnly(agents: Set<AgentKind>): Set<AgentKind> =
++            KEPT.filter { it in agents }.toSet().ifEmpty { DEFAULT_ENABLED }
++    }
  }
 diff --git a/app/src/main/java/ai/antigem/ui/agents/AccountsUi.kt b/app/src/main/java/ai/antigem/ui/agents/AccountsUi.kt
 index 39c5f42..1bbba30 100644
@@ -7002,21 +7835,85 @@ index 5c527a8..36a9f0e 100644
              Spacer(Modifier.height(20.dp))
              androidx.compose.material3.Button(
 diff --git a/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt b/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt
-index 2cbd397..8be2d6f 100644
+index 2cbd397..745194b 100644
 --- a/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt
 +++ b/app/src/main/java/ai/antigem/ui/agents/AgentsSetupUi.kt
-@@ -97,6 +97,11 @@ private val AGENT_OPTIONS get() = listOf(
-         L.common.deepseekHarness,
-         L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
-     ),
-+    AgentOption(
-+        AgentKind.HERMES,
-+        "Hermes Agent",
-+        "Nous Research's open-source self-improving agent (ACP, inside Ubuntu)."
-+    ),
+@@ -71,38 +71,23 @@ import ai.antigem.ui.settings.search.SearchableSetting
+ 
+ private data class AgentOption(val agent: AgentKind, val title: String, val description: String)
+ 
+-private val AGENT_OPTIONS get() = listOf(
++private val AGENT_OPTIONS get() = AgentKind.KEPT.map { agent ->
      AgentOption(
-         AgentKind.LOCAL,
-         L.common.onDevice,
+-        AgentKind.AGY,
+-        L.common.antigravity,
+-        L.agents.setupUi.googlesCodingAgentThroughTheAgy
+-    ),
+-    AgentOption(
+-        AgentKind.CLAUDE,
+-        L.common.claudeCode,
+-        L.agents.setupUi.anthropicsClaudeCodeCliOnThis
+-    ),
+-    AgentOption(
+-        AgentKind.OPENCODE,
+-        "OpenCode",
+-        L.agents.setupUi.openSourceCodingAgent200Providers
+-    ),
+-    AgentOption(
+-        AgentKind.CODEX,
+-        L.common.codex,
+-        L.agents.setupUi.openaisCodexCliOnThisDevice
+-    ),
+-    AgentOption(
+-        AgentKind.DSH,
+-        L.common.deepseekHarness,
+-        L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
+-    ),
+-    AgentOption(
+-        AgentKind.LOCAL,
+-        L.common.onDevice,
+-        L.agents.setupUi.chatWithAModelThatRuns
++        agent,
++        when (agent) {
++            AgentKind.OPENCODE -> "OpenCode"
++            AgentKind.HERMES -> "Hermes Agent"
++            AgentKind.DSH -> L.common.deepseekHarness
++            else -> agent.name
++        },
++        when (agent) {
++            AgentKind.OPENCODE -> L.agents.setupUi.openSourceCodingAgent200Providers
++            AgentKind.HERMES -> "Nous Research's open-source self-improving agent (ACP, inside Ubuntu)."
++            AgentKind.DSH -> L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
++            else -> ""
++        }
+     )
+-)
++}
+ 
+ /** Why [agent] can't run with this build or where agents run (short label, dialog text), null when it can. */
+ private class Unavailable(val label: String, val detail: String)
+@@ -198,6 +183,7 @@ fun AgentsSettingsPage(
+     onApply: (Set<AgentKind>) -> Unit,
+     modifier: Modifier = Modifier,
+     onOpenGlobalContext: (() -> Unit)? = null,
++    onOpenSystemPrompt: (() -> Unit)? = null,
+     onOpenAgentMemory: (() -> Unit)? = null,
+     onOpenQueue: (() -> Unit)? = null,
+     onOpenEgm: (() -> Unit)? = null
+@@ -229,8 +215,12 @@ fun AgentsSettingsPage(
+                 Text(if (selected == enabled) L.agents.setupUi.noChanges else L.agents.setupUi.applyAndRestartApp, fontWeight = FontWeight.SemiBold)
+             }
+         }
+-        if (onOpenGlobalContext != null) {
++        if (onOpenSystemPrompt != null) {
+             Spacer(Modifier.height(24.dp))
++            ai.antigem.ui.settings.SystemPromptEntryRow(onClick = onOpenSystemPrompt)
++        }
++        if (onOpenGlobalContext != null) {
++            Spacer(Modifier.height(12.dp))
+             ai.antigem.ui.settings.GlobalContextEntryRow(onClick = onOpenGlobalContext)
+         }
+         if (onOpenAgentMemory != null) {
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 index 5508a2f..3e83656 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
@@ -7807,7 +8704,7 @@ index b6ef550..519e3dc 100644
      }
      if (logo == null) {
 diff --git a/app/src/main/java/ai/antigem/ui/components/AgentPicker.kt b/app/src/main/java/ai/antigem/ui/components/AgentPicker.kt
-index 6fc76a9..259f959 100644
+index 6fc76a9..5e7c969 100644
 --- a/app/src/main/java/ai/antigem/ui/components/AgentPicker.kt
 +++ b/app/src/main/java/ai/antigem/ui/components/AgentPicker.kt
 @@ -61,6 +61,9 @@ val LocalAccent = Color(0xFF0EA5E9)
@@ -7836,11 +8733,40 @@ index 6fc76a9..259f959 100644
  }
  
  /**
+@@ -90,7 +95,7 @@ fun AgentPicker(
+     selected: AgentKind,
+     onSelect: (AgentKind) -> Unit,
+     modifier: Modifier = Modifier,
+-    agents: Collection<AgentKind> = AgentKind.entries,
++    agents: Collection<AgentKind> = AgentKind.KEPT,
+     statusColors: Map<AgentKind, Color> = emptyMap(),
+     statusLabels: Map<AgentKind, String> = emptyMap(),
+     onNewJarvisChat: (() -> Unit)? = null,
+@@ -98,7 +103,7 @@ fun AgentPicker(
+     onOpenTeams: (() -> Unit)? = null
+ ) {
+     if (agents.size < 2 && onNewJarvisChat == null && onOpenTeams == null) return
+-    val visibleAgents = AgentKind.entries.filter { it in agents }
++    val visibleAgents = AgentKind.KEPT.filter { it in agents }.ifEmpty { AgentKind.entries.filter { it in agents } }
+     val itemCount = visibleAgents.size + (if (onNewJarvisChat != null) 1 else 0) + (if (onOpenTeams != null) 1 else 0)
+     Row(
+         modifier = modifier
 diff --git a/app/src/main/java/ai/antigem/ui/drawer/ChatHistoryDrawer.kt b/app/src/main/java/ai/antigem/ui/drawer/ChatHistoryDrawer.kt
-index 1314fe6..ef95696 100644
+index 1314fe6..2289919 100644
 --- a/app/src/main/java/ai/antigem/ui/drawer/ChatHistoryDrawer.kt
 +++ b/app/src/main/java/ai/antigem/ui/drawer/ChatHistoryDrawer.kt
-@@ -1881,6 +1881,7 @@ private fun ChatHistoryItemRow(
+@@ -197,7 +197,9 @@ fun ChatHistoryDrawer(
+     var agentFilter by remember { mutableStateOf<ai.antigem.domain.model.AgentKind?>(null) }
+     val visibleAgents = remember(enabledAgents, conversations) {
+         val base = if (enabledAgents.isNotEmpty()) enabledAgents else conversations.map { it.agent }.distinct().toSet()
+-        ai.antigem.domain.model.AgentKind.entries.filter { it in base }
++        val kept = ai.antigem.domain.model.AgentKind.KEPT.filter { it in base }
++        // a chat with an agent this app no longer offers keeps its own filter (its history stays reachable)
++        kept.ifEmpty { ai.antigem.domain.model.AgentKind.entries.filter { it in base } }
+     }
+     val showFilterBar = (visibleAgents.size + (if (jarvisEnabled) 1 else 0) + (if (teamsEnabled) 1 else 0)) > 1
+     if (agentFilter != null && agentFilter !in visibleAgents) agentFilter = null
+@@ -1881,6 +1883,7 @@ private fun ChatHistoryItemRow(
                          ai.antigem.domain.model.AgentKind.CODEX -> ai.antigem.ui.components.CodexAccent
                          ai.antigem.domain.model.AgentKind.LOCAL -> ai.antigem.ui.components.LocalAccent
                          ai.antigem.domain.model.AgentKind.DSH -> ai.antigem.ui.components.DshAccent
@@ -10639,6 +11565,32 @@ index 0000000..63be725
 +        )
 +    }
 +}
+diff --git a/app/src/main/java/ai/antigem/ui/homescreen/HomeScreenSettings.kt b/app/src/main/java/ai/antigem/ui/homescreen/HomeScreenSettings.kt
+index bba8f71..fb943d1 100644
+--- a/app/src/main/java/ai/antigem/ui/homescreen/HomeScreenSettings.kt
++++ b/app/src/main/java/ai/antigem/ui/homescreen/HomeScreenSettings.kt
+@@ -103,7 +103,7 @@ fun HomeScreenSettingsCard(modifier: Modifier = Modifier) {
+     val context = LocalContext.current
+     remember { HomePrefs.init(context); HomeSnapshot.load(context) }
+     val snap by HomeSnapshot.state.collectAsState()
+-    val enabledFlow = remember { ChatViewModelHolder.peek()?.enabledAgents ?: MutableStateFlow(snap?.enabledAgents?.toSet() ?: AgentKind.entries.toSet()) }
++    val enabledFlow = remember { ChatViewModelHolder.peek()?.enabledAgents ?: MutableStateFlow(snap?.enabledAgents?.toSet() ?: AgentKind.DEFAULT_ENABLED) }
+     val enabled by enabledFlow.collectAsState()
+     val recentOn by HomePrefs.recentInMenu.collectAsState()
+     val colors by HomePrefs.colors.collectAsState()
+diff --git a/app/src/main/java/ai/antigem/ui/homescreen/WidgetConfigActivity.kt b/app/src/main/java/ai/antigem/ui/homescreen/WidgetConfigActivity.kt
+index d5e5536..3c058a9 100644
+--- a/app/src/main/java/ai/antigem/ui/homescreen/WidgetConfigActivity.kt
++++ b/app/src/main/java/ai/antigem/ui/homescreen/WidgetConfigActivity.kt
+@@ -155,7 +155,7 @@ class WidgetConfigActivity : SafeComponentActivity() {
+     }
+ 
+     private fun enabledAgents(): List<AgentKind> =
+-        HomeSnapshot.state.value?.enabledAgents?.takeIf { it.isNotEmpty() } ?: AgentKind.entries
++        HomeSnapshot.state.value?.enabledAgents?.filter { AgentKind.isKept(it) }?.takeIf { it.isNotEmpty() } ?: AgentKind.KEPT
+ 
+     // ------------------------------------------------------------------ Chats
+ 
 diff --git a/app/src/main/java/ai/antigem/ui/jarvis/JarvisSettingsScreen.kt b/app/src/main/java/ai/antigem/ui/jarvis/JarvisSettingsScreen.kt
 index 52cf1dd..c810b83 100644
 --- a/app/src/main/java/ai/antigem/ui/jarvis/JarvisSettingsScreen.kt
@@ -10651,6 +11603,32 @@ index 52cf1dd..c810b83 100644
          null -> L.jarvis.settings.theAgent
      }
  
+diff --git a/app/src/main/java/ai/antigem/ui/onboarding/OnboardingSteps.kt b/app/src/main/java/ai/antigem/ui/onboarding/OnboardingSteps.kt
+index d0c3770..64dc1cc 100644
+--- a/app/src/main/java/ai/antigem/ui/onboarding/OnboardingSteps.kt
++++ b/app/src/main/java/ai/antigem/ui/onboarding/OnboardingSteps.kt
+@@ -323,7 +323,7 @@ internal fun AgentsStep(selected: Set<AgentKind>, onSelect: (Set<AgentKind>) ->
+         hero = {
+             HeroCircle(MaterialTheme.colorScheme.primary, size = 84) {
+                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+-                    AgentKind.entries.filter { it != AgentKind.LOCAL }.chunked(3).forEach { agents ->
++                    AgentKind.KEPT.chunked(3).forEach { agents ->
+                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                             agents.forEach { AgentMark(it, size = 22.dp) }
+                         }
+diff --git a/app/src/main/java/ai/antigem/ui/settings/AgentMemoryScreen.kt b/app/src/main/java/ai/antigem/ui/settings/AgentMemoryScreen.kt
+index dc0fcce..77e2518 100644
+--- a/app/src/main/java/ai/antigem/ui/settings/AgentMemoryScreen.kt
++++ b/app/src/main/java/ai/antigem/ui/settings/AgentMemoryScreen.kt
+@@ -170,7 +170,7 @@ fun AgentMemoryScreen(onOpenHistory: (() -> Unit)? = null) {
+             Spacer(Modifier.height(10.dp))
+             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                 Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+-                    AgentKind.entries.forEach { agent ->
++                    AgentKind.KEPT.forEach { agent ->
+                         val on = agent in agents
+                         Row(
+                             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { AgentMemory.setAgent(agent, !on) }.semantics { role = Role.Switch; toggleableState = ToggleableState(on) }.padding(vertical = 2.dp),
 diff --git a/app/src/main/java/ai/antigem/ui/settings/AgentSkillsPanel.kt b/app/src/main/java/ai/antigem/ui/settings/AgentSkillsPanel.kt
 index 40e9b78..4df869e 100644
 --- a/app/src/main/java/ai/antigem/ui/settings/AgentSkillsPanel.kt
@@ -10665,10 +11643,10 @@ index 40e9b78..4df869e 100644
  }
  
 diff --git a/app/src/main/java/ai/antigem/ui/settings/SettingsDialog.kt b/app/src/main/java/ai/antigem/ui/settings/SettingsDialog.kt
-index 64edc20..3564e1e 100644
+index 64edc20..1ef3e58 100644
 --- a/app/src/main/java/ai/antigem/ui/settings/SettingsDialog.kt
 +++ b/app/src/main/java/ai/antigem/ui/settings/SettingsDialog.kt
-@@ -164,6 +164,9 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
+@@ -164,8 +164,13 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
      DSH({ L.common.deepseekHarness }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
      /** One DeepSeek Harness page (which one: the dialog's dshPage). */
      DSH_PAGE({ L.common.deepseekHarness }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
@@ -10677,8 +11655,12 @@ index 64edc20..3564e1e 100644
 +    HERMES_PAGE({ "Hermes" }, { "Hermes Agent settings" }),
      AGENTS({ L.settings.dialog.agents }, { L.settings.dialog.runAntigravityClaudeCodeOpencodeCodex }),
      GLOBAL_CONTEXT({ L.settings.dialog.globalContext }, { L.settings.dialog.whatEveryChatIsToldAbout }),
++    /** Settings → Agents → System prompt: the one user-written system prompt OpenCode, Hermes and DeepSeek get. */
++    SYSTEM_PROMPT({ L.settings.systemPrompt.title }, { L.settings.systemPrompt.subtitle }),
      MESSAGE_QUEUE({ L.queue.title }, { L.queue.subtitle }),
-@@ -228,6 +231,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
+     AGENT_MEMORY({ L.settings.dialog.agentMemoryHistory }, { L.settings.dialog.memoriesEveryAgentKeepsAcrossChats }),
+     AGENT_HISTORY({ L.settings.dialog.savedChats }, { L.settings.dialog.theChatHistoryTheAgentsCan }),
+@@ -228,12 +233,13 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
          OPENCODE_PAGE -> OPENCODE
          CODEX_PAGE -> CODEX
          DSH_PAGE -> DSH
@@ -10686,7 +11668,14 @@ index 64edc20..3564e1e 100644
          TERMUX_API -> TERMUX_SUPPORT
          // with the Ubuntu chroot the X11 row is on the main page (Termux Support is Termux-only there)
          X11_DESKTOP -> if (chrootRunsPhone()) MAIN else TERMUX_SUPPORT
-@@ -268,6 +272,7 @@ private data class SearchReturn(
+         REA_GROUPS -> REA
+         UBUNTU_CHROOT -> SERVERS
+-        GLOBAL_CONTEXT, AGENT_MEMORY, MESSAGE_QUEUE, EGM -> AGENTS
++        GLOBAL_CONTEXT, SYSTEM_PROMPT, AGENT_MEMORY, MESSAGE_QUEUE, EGM -> AGENTS
+         AGENT_HISTORY -> AGENT_MEMORY
+         CHANGELOG -> ABOUT
+         LANGUAGE_TEXTS -> LANGUAGE
+@@ -268,6 +274,7 @@ private data class SearchReturn(
      val openCodePage: ai.antigem.ui.opencode.OpenCodeSettingsPage,
      val codexPage: ai.antigem.ui.codex.CodexSettingsPage,
      val dshPage: ai.antigem.ui.dsh.DshSettingsPage,
@@ -10694,7 +11683,7 @@ index 64edc20..3564e1e 100644
      val petEditId: String,
  )
  
-@@ -424,6 +429,9 @@ fun SettingsDialog(
+@@ -424,6 +431,9 @@ fun SettingsDialog(
      dsh: ai.antigem.data.agent.dsh.DshChatBackend? = null,
      /** Opens on this DeepSeek Harness page (e.g. Install from the chat's setup card). */
      initialDshPage: ai.antigem.ui.dsh.DshSettingsPage? = null,
@@ -10704,7 +11693,7 @@ index 64edc20..3564e1e 100644
      /** Antigravity's status and Google account, for its Account & CLI page (null: Antigravity is off). */
      agyStatus: ai.antigem.ui.agents.AgentStatusEntry? = null,
      agyAuth: ai.antigem.data.remote.AgyHubClient.AgyAuthInfo = ai.antigem.data.remote.AgyHubClient.AgyAuthInfo(),
-@@ -470,6 +478,13 @@ fun SettingsDialog(
+@@ -470,6 +480,13 @@ fun SettingsDialog(
              currentSection = SettingsSection.DSH_PAGE
          }
      }
@@ -10718,7 +11707,7 @@ index 64edc20..3564e1e 100644
      LaunchedEffect(initialSection) { if (initialSection != null) currentSection = initialSection }
      // Hoisted so the main list keeps its position while a sub-section is open
      val mainMenuScrollState = rememberScrollState()
-@@ -488,6 +503,7 @@ fun SettingsDialog(
+@@ -488,6 +505,7 @@ fun SettingsDialog(
              SettingsSection.OPENCODE, SettingsSection.OPENCODE_PAGE -> openCode != null && ai.antigem.domain.model.AgentKind.OPENCODE in enabledAgents
              SettingsSection.CODEX, SettingsSection.CODEX_PAGE -> codex != null && ai.antigem.domain.model.AgentKind.CODEX in enabledAgents
              SettingsSection.DSH, SettingsSection.DSH_PAGE -> dsh != null && ai.antigem.domain.model.AgentKind.DSH in enabledAgents
@@ -10726,7 +11715,7 @@ index 64edc20..3564e1e 100644
              SettingsSection.LOCAL -> ai.antigem.domain.model.AgentKind.LOCAL in enabledAgents
              SettingsSection.ANTIGRAVITY, SettingsSection.AGY_CLI, SettingsSection.AGY_CLOUD, SettingsSection.AGY_VOICE,
              SettingsSection.MCP, SettingsSection.SKILLS_PLUGINS, SettingsSection.COMMANDS -> ai.antigem.domain.model.AgentKind.AGY in enabledAgents
-@@ -500,7 +516,7 @@ fun SettingsDialog(
+@@ -500,7 +518,7 @@ fun SettingsDialog(
      // built off the main thread when Settings opens (a few ms), again for another language or other agents
      var searchIndex by remember { mutableStateOf<ai.antigem.ui.settings.search.SettingsSearchIndex?>(null) }
      val mcpNames = mcpServers.map { it.name }
@@ -10735,7 +11724,7 @@ index 64edc20..3564e1e 100644
          searchIndex = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
              runCatching {
                  val search = ai.antigem.ui.settings.search.SettingsSearchData
-@@ -554,6 +570,7 @@ fun SettingsDialog(
+@@ -554,6 +572,7 @@ fun SettingsDialog(
              openCodePage = r.openCodePage
              codexPage = r.codexPage
              dshPage = r.dshPage
@@ -10743,7 +11732,7 @@ index 64edc20..3564e1e 100644
              petEditId = r.petEditId
              currentSection = r.from
          }
-@@ -605,12 +622,13 @@ fun SettingsDialog(
+@@ -605,12 +624,13 @@ fun SettingsDialog(
      fun openSearchResult(e: ai.antigem.ui.settings.search.SettingsIndexEntry) {
          leave {
              // the page search was opened from, as it is now (the first result's; later results keep it)
@@ -10758,7 +11747,7 @@ index 64edc20..3564e1e 100644
                  SettingsSection.PET_EDIT -> e.page?.let { petEditId = it }
                  else -> Unit
              }
-@@ -671,10 +689,12 @@ fun SettingsDialog(
+@@ -671,10 +691,12 @@ fun SettingsDialog(
                      val isOpenCodePage = currentSection == SettingsSection.OPENCODE_PAGE && openCode != null
                      val isCodexPage = currentSection == SettingsSection.CODEX_PAGE && codex != null
                      val isDshPage = currentSection == SettingsSection.DSH_PAGE && dsh != null
@@ -10772,7 +11761,7 @@ index 64edc20..3564e1e 100644
                              fontSize = 17.sp,
                              fontWeight = FontWeight.Bold,
                              color = MaterialTheme.colorScheme.onSurface,
-@@ -688,7 +708,8 @@ fun SettingsDialog(
+@@ -688,7 +710,8 @@ fun SettingsDialog(
                          if (currentSection != SettingsSection.MAIN) {
                              Text(
                                  text = if (isClaudePage) claudePage.subtitle else if (isOpenCodePage) openCodePage.subtitle
@@ -10782,7 +11771,7 @@ index 64edc20..3564e1e 100644
                                  fontSize = 11.5.sp,
                                  color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                                  maxLines = 1,
-@@ -786,6 +807,7 @@ fun SettingsDialog(
+@@ -786,6 +809,7 @@ fun SettingsDialog(
                          openCode = openCode,
                          codex = codex,
                          dsh = dsh,
@@ -10790,7 +11779,21 @@ index 64edc20..3564e1e 100644
                          onSearch = { searchOpen = true },
                          onNavigate = { currentSection = it }
                      )
-@@ -1116,6 +1138,15 @@ fun SettingsDialog(
+@@ -1008,11 +1032,13 @@ fun SettingsDialog(
+                         isApplying = isApplyingAgents,
+                         onApply = onApplyAgents,
+                         onOpenGlobalContext = { currentSection = SettingsSection.GLOBAL_CONTEXT },
++                        onOpenSystemPrompt = { currentSection = SettingsSection.SYSTEM_PROMPT },
+                         onOpenAgentMemory = { currentSection = SettingsSection.AGENT_MEMORY },
+                         onOpenQueue = { currentSection = SettingsSection.MESSAGE_QUEUE },
+                         onOpenEgm = { currentSection = SettingsSection.EGM }
+                     )
+                     SettingsSection.GLOBAL_CONTEXT -> GlobalContextScreen()
++                    SettingsSection.SYSTEM_PROMPT -> SystemPromptScreen()
+                     SettingsSection.EGM -> EgmScreen(cardBg = cardBg, cardBorder = cardBorder)
+                     SettingsSection.MESSAGE_QUEUE -> ai.antigem.ui.agents.MessageQueueSettings()
+                     SettingsSection.AGENT_MEMORY -> AgentMemoryScreen(onOpenHistory = { currentSection = SettingsSection.AGENT_HISTORY })
+@@ -1116,6 +1142,15 @@ fun SettingsDialog(
                              onOpenReaGroups = { currentSection = SettingsSection.REA_GROUPS }
                          )
                      }
@@ -10806,7 +11809,7 @@ index 64edc20..3564e1e 100644
                      SettingsSection.OPENCODE_PAGE -> if (openCode != null) {
                          ai.antigem.ui.opencode.OpenCodeSettingsScreen(
                              openCode, openCodePage,
-@@ -1267,6 +1298,7 @@ private fun MainSettingsMenu(
+@@ -1267,6 +1302,7 @@ private fun MainSettingsMenu(
      openCode: ai.antigem.data.agent.opencode.OpenCodeChatBackend? = null,
      codex: ai.antigem.data.agent.codex.CodexChatBackend? = null,
      dsh: ai.antigem.data.agent.dsh.DshChatBackend? = null,
@@ -10814,7 +11817,7 @@ index 64edc20..3564e1e 100644
      enabledAgents: Set<ai.antigem.domain.model.AgentKind> = setOf(ai.antigem.domain.model.AgentKind.AGY),
      onSearch: (() -> Unit)? = null,
      onNavigate: (SettingsSection) -> Unit
-@@ -1283,6 +1315,8 @@ private fun MainSettingsMenu(
+@@ -1283,6 +1319,8 @@ private fun MainSettingsMenu(
      val codexApiReady = codexState?.isReadyViaApi(codexAccount, codexHasCustomModels) == true
      val dshOn = ai.antigem.domain.model.AgentKind.DSH in enabledAgents
      val dshState = dsh?.state?.collectAsState()?.value
@@ -10823,15 +11826,52 @@ index 64edc20..3564e1e 100644
      val c = ai.antigem.theme.AppColors
      val appContext = LocalContext.current
      // read again whenever the main page comes back (it leaves the composition while a page is open)
-@@ -1396,6 +1430,7 @@ private fun MainSettingsMenu(
-                                 ai.antigem.domain.model.AgentKind.CODEX -> L.common.codex
-                                 ai.antigem.domain.model.AgentKind.LOCAL -> L.common.onDevice
+@@ -1384,25 +1422,30 @@ private fun MainSettingsMenu(
+                 pcRow
+             ),
+             listOfNotNull(
+-                row(SettingsSection.AGENTS, Icons.Outlined.SmartToy, MaterialTheme.colorScheme.primary, when {
+-                    enabledAgents.size == ai.antigem.domain.model.AgentKind.entries.size -> L.settings.dialog.allAgents
+-                    enabledAgents.size >= 3 -> "${enabledAgents.size} agents"
+-                    enabledAgents.size == 2 -> ai.antigem.domain.model.AgentKind.entries.filter { it in enabledAgents }
+-                        .joinToString(" + ") {
++                row(SettingsSection.AGENTS, Icons.Outlined.SmartToy, MaterialTheme.colorScheme.primary, run {
++                    val kept = ai.antigem.domain.model.AgentKind.KEPT.filter { it in enabledAgents }
++                    when {
++                        kept.size == ai.antigem.domain.model.AgentKind.KEPT.size -> L.settings.dialog.allAgents
++                        kept.size >= 3 -> "${kept.size} agents"
++                        kept.size == 2 -> kept.joinToString(" + ") {
+                             when (it) {
+-                                ai.antigem.domain.model.AgentKind.AGY -> "AGY"
+-                                ai.antigem.domain.model.AgentKind.CLAUDE -> L.common.claude
+                                 ai.antigem.domain.model.AgentKind.OPENCODE -> "OpenCode"
+-                                ai.antigem.domain.model.AgentKind.CODEX -> L.common.codex
+-                                ai.antigem.domain.model.AgentKind.LOCAL -> L.common.onDevice
                                  ai.antigem.domain.model.AgentKind.DSH -> L.common.deepseekHarness
 +                                ai.antigem.domain.model.AgentKind.HERMES -> "Hermes"
++                                else -> it.name
                              }
                          }
-                     claudeOn -> L.common.claudeCode
-@@ -1414,6 +1449,8 @@ private fun MainSettingsMenu(
+-                    claudeOn -> L.common.claudeCode
+-                    openCodeOn -> "OpenCode"
+-                    codexOn -> L.common.codex
+-                    dshOn -> L.common.deepseekHarness
+-                    else -> L.common.antigravity
++                        kept.size == 1 -> when (kept.single()) {
++                            ai.antigem.domain.model.AgentKind.OPENCODE -> "OpenCode"
++                            ai.antigem.domain.model.AgentKind.DSH -> L.common.deepseekHarness
++                            ai.antigem.domain.model.AgentKind.HERMES -> "Hermes"
++                            else -> kept.single().name
++                        }
++                        openCodeOn -> "OpenCode"
++                        dshOn -> L.common.deepseekHarness
++                        hermesOn -> "Hermes"
++                        else -> L.settings.dialog.allAgents
++                    }
+                 }),
+                 if (agyOn) agentRow(SettingsSection.ANTIGRAVITY, AgentKind.AGY,
+                     if (activeMcp > 0) "$activeMcp MCP" else null) else null,
+@@ -1414,6 +1457,8 @@ private fun MainSettingsMenu(
                      if (codexApiReady || codexState == ai.antigem.data.agent.codex.CodexState.READY) QuotaGreen else c.warning) else null,
                  if (dsh != null && dshOn) agentRow(SettingsSection.DSH, AgentKind.DSH, dshState?.label,
                      if (dshState == ai.antigem.data.agent.dsh.DshState.READY) QuotaGreen else c.warning) else null,
@@ -10841,7 +11881,7 @@ index 64edc20..3564e1e 100644
                  row(SettingsSection.TEAMS, Icons.Outlined.Groups, c.accentIndigo),
                  row(SettingsSection.JARVIS, Icons.Outlined.RecordVoiceOver, c.accentTeal, if (jarvisOn) L.common.on else L.common.off,
 diff --git a/app/src/main/java/ai/antigem/ui/settings/SetupWithAiDialog.kt b/app/src/main/java/ai/antigem/ui/settings/SetupWithAiDialog.kt
-index 01844ed..5cbc28f 100644
+index 01844ed..da24de9 100644
 --- a/app/src/main/java/ai/antigem/ui/settings/SetupWithAiDialog.kt
 +++ b/app/src/main/java/ai/antigem/ui/settings/SetupWithAiDialog.kt
 @@ -68,6 +68,7 @@ private fun agentName(agent: AgentKind) = when (agent) {
@@ -10886,6 +11926,212 @@ index 01844ed..5cbc28f 100644
      }
      return buildString {
          appendLine("Set up this GitHub repository for ${name}: ${url}")
+@@ -201,7 +208,7 @@ fun SetupWithAiDialog(source: String, agent: AgentKind, reason: String?, onDismi
+                 Spacer(Modifier.height(12.dp))
+                 Text(L.settings.setupWithAi.installItFor, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-                    AgentKind.entries.filter { it != AgentKind.LOCAL }.forEach { a ->
++                    AgentKind.KEPT.forEach { a ->
+                         FilterChip(
+                             selected = target == a, onClick = { target = a }, label = { Text(agentName(a), fontSize = 12.sp) },
+                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = agentAccent(a).copy(alpha = 0.18f), selectedLabelColor = agentAccent(a))
+diff --git a/app/src/main/java/ai/antigem/ui/settings/SystemPromptScreen.kt b/app/src/main/java/ai/antigem/ui/settings/SystemPromptScreen.kt
+new file mode 100644
+index 0000000..975a422
+--- /dev/null
++++ b/app/src/main/java/ai/antigem/ui/settings/SystemPromptScreen.kt
+@@ -0,0 +1,191 @@
++package ai.antigem.ui.settings
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
++import androidx.compose.material.icons.outlined.EditNote
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import ai.antigem.data.agent.prompt.AgentPrompt
++import ai.antigem.data.agent.prompt.AgentPromptClient
++import ai.antigem.i18n.L
++import ai.antigem.ui.components.bouncyVerticalScroll
++import ai.antigem.ui.settings.search.searchableSetting
++import kotlinx.coroutines.launch
++
++/**
++ * Settings → Agents → System prompt: the one system prompt every agent (OpenCode, Hermes Agent, DeepSeek) gets.
++ * Starts from the bridge's default prompt, can be rewritten from scratch, emptied (no system prompt at all) or reset.
++ * The bridge keeps it in ~/.antigem_bridge/agent-prompt.txt and each agent's integration makes it the only system
++ * prompt it sends.
++ */
++@Composable
++fun SystemPromptEntryRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
++    Surface(
++        onClick = onClick,
++        shape = RoundedCornerShape(16.dp),
++        color = MaterialTheme.colorScheme.surfaceContainerLow,
++        modifier = modifier.fillMaxWidth()
++    ) {
++        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
++            Box(
++                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
++                contentAlignment = Alignment.Center
++            ) { Icon(Icons.Outlined.EditNote, null, tint = MaterialTheme.colorScheme.primary) }
++            Spacer(Modifier.width(14.dp))
++            Column(Modifier.weight(1f)) {
++                Text(L.settings.systemPrompt.entry, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
++                Text(L.settings.systemPrompt.entryDetail, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
++            }
++            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
++        }
++    }
++}
++
++@Composable
++fun SystemPromptScreen() {
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val client = remember { AgentPromptClient() }
++    val muted = MaterialTheme.colorScheme.onSurfaceVariant
++
++    var loaded by remember { mutableStateOf<AgentPrompt?>(null) }
++    var text by remember { mutableStateOf("") }
++    var busy by remember { mutableStateOf(false) }
++    var message by remember { mutableStateOf<String?>(null) }
++    var error by remember { mutableStateOf<String?>(null) }
++    var confirmReset by remember { mutableStateOf(false) }
++
++    LaunchedEffect(Unit) {
++        client.load().onSuccess {
++            loaded = it
++            text = it.text
++        }.onFailure { error = it.message ?: "Could not load the prompt" }
++    }
++
++    Column(Modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp)) {
++        Text(L.settings.systemPrompt.intro, fontSize = 12.5.sp, lineHeight = 17.sp, color = muted)
++        Spacer(Modifier.height(14.dp))
++
++        val current = loaded
++        if (current == null && error == null) {
++            LinearProgressIndicator(Modifier.fillMaxWidth())
++            return@Column
++        }
++        if (current == null) {
++            Text(error.orEmpty(), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
++            return@Column
++        }
++
++        OutlinedTextField(
++            value = text,
++            onValueChange = { text = it; message = null },
++            modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp),
++            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
++            placeholder = { Text(L.settings.systemPrompt.default) },
++            label = { Text(L.settings.systemPrompt.title) },
++            minLines = 8
++        )
++        Spacer(Modifier.height(6.dp))
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text(
++                when {
++                    text.isBlank() -> L.settings.systemPrompt.emptyNote
++                    !current.custom && text == current.text -> L.settings.systemPrompt.default
++                    else -> L.settings.systemPrompt.custom
++                },
++                fontSize = 11.5.sp, color = muted, modifier = Modifier.weight(1f)
++            )
++            Text("${text.length}", fontSize = 11.5.sp, color = muted)
++        }
++        Spacer(Modifier.height(12.dp))
++
++        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
++            Button(
++                onClick = {
++                    busy = true; error = null; message = null
++                    scope.launch {
++                        client.save(text).onSuccess {
++                            loaded = it
++                            text = it.text
++                            message = L.settings.systemPrompt.saved
++                        }.onFailure { error = it.message ?: "Could not save" }
++                        busy = false
++                    }
++                },
++                enabled = !busy,
++                shape = RoundedCornerShape(14.dp),
++                modifier = Modifier.weight(1f)
++            ) {
++                if (busy) {
++                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
++                } else {
++                    Text(L.common.save, fontWeight = FontWeight.SemiBold)
++                }
++            }
++            OutlinedButton(onClick = { confirmReset = true }, enabled = !busy, shape = RoundedCornerShape(14.dp)) {
++                Text(L.settings.systemPrompt.default)
++            }
++        }
++        if (message != null) {
++            Spacer(Modifier.height(8.dp))
++            Text(message!!, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.primary)
++            Text(L.settings.systemPrompt.restartNote, fontSize = 11.5.sp, color = muted)
++        }
++        if (error != null) {
++            Spacer(Modifier.height(8.dp))
++            Text(error!!, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
++        }
++
++        if (!current.custom) {
++            Spacer(Modifier.height(18.dp))
++            Text(L.settings.systemPrompt.default, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = muted)
++            Spacer(Modifier.height(6.dp))
++            Text(
++                current.defaultText,
++                fontSize = 11.5.sp,
++                lineHeight = 16.sp,
++                fontFamily = FontFamily.Monospace,
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .clip(RoundedCornerShape(10.dp))
++                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
++                    .padding(10.dp)
++            )
++        }
++    }
++
++    if (confirmReset) {
++        AlertDialog(
++            onDismissRequest = { confirmReset = false },
++            title = { Text(L.settings.systemPrompt.resetConfirm) },
++            text = { Text(L.settings.systemPrompt.intro) },
++            confirmButton = {
++                TextButton(onClick = {
++                    confirmReset = false
++                    busy = true; error = null; message = null
++                    scope.launch {
++                        client.reset().onSuccess {
++                            loaded = it
++                            text = it.text
++                            message = L.settings.systemPrompt.saved
++                        }.onFailure { error = it.message }
++                        busy = false
++                    }
++                }) { Text(L.common.ok) }
++            },
++            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(L.common.cancel) } }
++        )
++    }
++}
 diff --git a/app/src/main/java/ai/antigem/ui/settings/search/SettingsSearchData.kt b/app/src/main/java/ai/antigem/ui/settings/search/SettingsSearchData.kt
 index c8a184a..05e9932 100644
 --- a/app/src/main/java/ai/antigem/ui/settings/search/SettingsSearchData.kt
@@ -10928,3 +12174,42 @@ index 2a5e9f0..0766de7 100644
          SettingsSection.LOCAL -> Icons.Outlined.Memory to ai.antigem.ui.components.LocalAccent
          SettingsSection.TEAMS -> Icons.Outlined.Groups to c.accentIndigo
          SettingsSection.JARVIS -> Icons.Outlined.RecordVoiceOver to c.accentTeal
+diff --git a/app/src/main/java/ai/antigem/ui/teams/MemberEditor.kt b/app/src/main/java/ai/antigem/ui/teams/MemberEditor.kt
+index d6c4b96..1e7ba94 100644
+--- a/app/src/main/java/ai/antigem/ui/teams/MemberEditor.kt
++++ b/app/src/main/java/ai/antigem/ui/teams/MemberEditor.kt
+@@ -71,7 +71,7 @@ fun MemberEditor(vm: ChatViewModel, memberId: String?, onDone: (createdId: Strin
+     val members by TeamCore.members.collectAsState()
+     val old = members.firstOrNull { it.id == memberId }
+     val enabled by vm.enabledAgents.collectAsState()
+-    val agents = AgentKind.entries.filter { it != AgentKind.LOCAL && it in enabled }
++    val agents = AgentKind.KEPT.filter { it in enabled }
+     var name by remember { mutableStateOf(old?.name.orEmpty()) }
+     var role by remember { mutableStateOf(old?.role.orEmpty()) }
+     var about by remember { mutableStateOf(old?.about.orEmpty()) }
+diff --git a/app/src/main/java/ai/antigem/ui/teams/PlanUi.kt b/app/src/main/java/ai/antigem/ui/teams/PlanUi.kt
+index e811a3e..0bbe651 100644
+--- a/app/src/main/java/ai/antigem/ui/teams/PlanUi.kt
++++ b/app/src/main/java/ai/antigem/ui/teams/PlanUi.kt
+@@ -90,7 +90,7 @@ private fun templates(): List<Triple<String, String, TeamPlan>> {
+ @Composable
+ fun TeamPlanPage(vm: ChatViewModel, imported: TeamPlan?, onBack: () -> Unit, onCreated: (memberId: String?) -> Unit) {
+     val enabled by vm.enabledAgents.collectAsState()
+-    val agents = AgentKind.entries.filter { it != AgentKind.LOCAL && it in enabled }
++    val agents = AgentKind.KEPT.filter { it in enabled }
+     val fallback = vm.newChatAgent.value.takeIf { it in agents } ?: agents.firstOrNull() ?: AgentKind.CLAUDE
+     val choices = remember { if (imported == null) templates() else emptyList() }
+     var which by remember { mutableStateOf(0) }
+diff --git a/app/src/main/java/ai/antigem/ui/teams/TeamsSettings.kt b/app/src/main/java/ai/antigem/ui/teams/TeamsSettings.kt
+index ff0c674..3837de2 100644
+--- a/app/src/main/java/ai/antigem/ui/teams/TeamsSettings.kt
++++ b/app/src/main/java/ai/antigem/ui/teams/TeamsSettings.kt
+@@ -69,7 +69,7 @@ fun TeamsSettingsContent(vm: ChatViewModel, modifier: Modifier = Modifier, onOpe
+     val startupState by TeamCore.startupState.collectAsState()
+     val company by TeamCore.company.collectAsState()
+     val enabled by vm.enabledAgents.collectAsState()
+-    val agents = AgentKind.entries.filter { it != AgentKind.LOCAL && it in enabled }
++    val agents = AgentKind.KEPT.filter { it in enabled }
+     var newModelCard by remember { mutableStateOf<AgentKind?>(null) }
+     var newModelId by remember { mutableStateOf("") }
+     fun save(key: String, card: FreshCard?) {

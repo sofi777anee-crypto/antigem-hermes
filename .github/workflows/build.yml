@@ -1,4 +1,4 @@
-name: Build AgentX
+name: Build Ethos Agent
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: agentx-build
+  group: ethos-build
   cancel-in-progress: false
 
 jobs:
@@ -46,7 +46,13 @@ jobs:
           cache-dependency-path: |
             source/agy_ide_bridge/go.sum
             source/netcap/go.sum
-      - name: Apply AgentX identity and icons
+      - name: Check the bridge (Go)
+        working-directory: source/agy_ide_bridge
+        run: |
+          gofmt -l . | tee /tmp/gofmt.txt
+          test ! -s /tmp/gofmt.txt
+          go vet ./pkg/agentprompt/ ./pkg/opencode/ ./pkg/dsh/ ./pkg/hermes/
+      - name: Apply Ethos Agent identity and icons
         run: |
           python3 -m pip install Pillow==11.3.0
           python3 customization/branding/customize.py source
@@ -54,39 +60,39 @@ jobs:
           git -C source diff --check
       - name: Archive corresponding source
         run: |
-          mkdir deliverables
-          tar --exclude='.git' --exclude='release.jks' -czf deliverables/AgentX-2.0.9-source.tar.gz -C source .
-          cp source/agentx-icon-preview.png deliverables/
-      - name: Restore persistent AgentX signing key
+          mkdir -p deliverables
+          tar --exclude='.git' --exclude='release.jks' -czf deliverables/Ethos-Agent-2.0.9-source.tar.gz -C source .
+          cp source/ethos-icon-preview.png deliverables/
+      - name: Restore persistent Ethos signing key
         env:
-          KEYSTORE: ${{ secrets.AGENTX_KEYSTORE_BASE64 }}
+          KEYSTORE: ${{ secrets.ETHOS_KEYSTORE_BASE64 }}
         run: |
           test -n "$KEYSTORE"
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > source/app/release.jks
-      - name: Build AgentX release
+      - name: Build Ethos Agent release
         working-directory: source
         env:
-          AGENTX_KEYSTORE_PASSWORD: ${{ secrets.AGENTX_KEYSTORE_PASSWORD }}
+          ETHOS_KEYSTORE_PASSWORD: ${{ secrets.ETHOS_KEYSTORE_PASSWORD }}
         run: |
           ./gradlew :app:assembleRelease -Pnetcap=bundle --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain
       - name: Verify and package APK
         run: |
-          cp source/app/build/outputs/apk/release/antiGem-release.apk deliverables/AgentX-2.0.9.apk
+          cp source/app/build/outputs/apk/release/antiGem-release.apk deliverables/Ethos-Agent-2.0.9.apk
           BT="$ANDROID_HOME/build-tools/36.0.0"
-          "$BT/apksigner" verify --verbose --print-certs deliverables/AgentX-2.0.9.apk | tee deliverables/signature.txt
-          "$BT/aapt2" dump badging deliverables/AgentX-2.0.9.apk > deliverables/manifest.txt
-          grep -q "package: name='my.gemapp1'" deliverables/manifest.txt
-          grep -q "application-label:'AgentX'" deliverables/manifest.txt
+          "$BT/apksigner" verify --verbose --print-certs deliverables/Ethos-Agent-2.0.9.apk | tee deliverables/signature.txt
+          "$BT/aapt2" dump badging deliverables/Ethos-Agent-2.0.9.apk > deliverables/manifest.txt
+          grep -q "package: name='app.ethos1'" deliverables/manifest.txt
+          grep -q "application-label:'Ethos Agent'" deliverables/manifest.txt
           cp source/app/build/outputs/mapping/release/mapping.txt deliverables/
           cd deliverables
-          sha256sum AgentX-2.0.9.apk AgentX-2.0.9-source.tar.gz > SHA256SUMS
-      - name: Upload AgentX
+          sha256sum Ethos-Agent-2.0.9.apk Ethos-Agent-2.0.9-source.tar.gz > SHA256SUMS
+      - name: Upload Ethos Agent
         uses: actions/upload-artifact@v4
         with:
-          name: AgentX-2.0.9
+          name: Ethos-Agent-2.0.9
           path: deliverables/
           if-no-files-found: error
           retention-days: 30
