@@ -23,7 +23,7 @@ for old, new in ((1236, 1250), (1237, 1251), (8767, 8770), (1238, 1252), (1239, 
     replace(build, f'"{old}"', f'"{new}"')
 for setting in ("storePassword", "keyPassword"):
     replace(build, f'{setting} = "123456"', f'{setting} = System.getenv("ETHOS_KEYSTORE_PASSWORD")')
-replace(build, 'keyAlias = "antigem"', 'keyAlias = "ethos"')
+replace(build, 'keyAlias = "antigem"', 'keyAlias = "agentx"')
 replace("termux-am-build/build.gradle.kts", r'\"ai.antigem\"', rf'\"{PACKAGE}\"')
 
 # Explicit Termux component names must follow the relocated package name.
@@ -86,7 +86,7 @@ for file in (ROOT / "scripts").glob("*.sh"):
     "(the other agents are not offered). Netcap is bundled.\n"
     "Full-environment bootstrap users may need `pkg reinstall termux-tools`, as documented upstream.\n"
     "Build with Java 21, the pinned Gradle wrapper, Android SDK and Go from go.mod.\n"
-    "Set ETHOS_KEYSTORE_PASSWORD and supply app/release.jks with alias ethos.\n"
+    "Set AGENTX_KEYSTORE_PASSWORD and supply app/release.jks with alias agentx.\n"
     "Command: ./gradlew :app:assembleRelease -Pnetcap=bundle "
     "-Pkotlin.compiler.execution.strategy=in-process --max-workers=2\n")
 print(f"Ethos Agent customization applied: {PACKAGE} ({len(PACKAGE)} characters)")
