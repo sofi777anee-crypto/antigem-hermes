@@ -406,7 +406,7 @@ index 0000000..079b12a
 +	return fmt.Sprintf(promptPluginJS, path)
 +}
 diff --git a/agy_ide_bridge/pkg/dsh/runtime.go b/agy_ide_bridge/pkg/dsh/runtime.go
-index 7298d57..f11cea4 100644
+index 7298d57..b348666 100644
 --- a/agy_ide_bridge/pkg/dsh/runtime.go
 +++ b/agy_ide_bridge/pkg/dsh/runtime.go
 @@ -100,10 +100,11 @@ func (m *Manager) dshArgs(versionDir string, args ...string) []string {
@@ -417,11 +417,11 @@ index 7298d57..f11cea4 100644
 -		m.l.checkScript(): checkJS,
 -		m.l.pluginFile():  controlPluginJS,
 -		m.l.patchFile():   m.profilePatch(m.cfg.load()),
-+		m.l.preload():         preloadJS,
-+		m.l.checkScript():     checkJS,
-+		m.l.pluginFile():      controlPluginJS,
++		m.l.preload():          preloadJS,
++		m.l.checkScript():      checkJS,
++		m.l.pluginFile():       controlPluginJS,
 +		m.l.promptPluginFile(): m.promptPluginSource(),
-+		m.l.patchFile():       m.profilePatch(m.cfg.load()),
++		m.l.patchFile():        m.profilePatch(m.cfg.load()),
  	}
  	for path, content := range files {
  		if cur, err := os.ReadFile(path); err == nil && string(cur) == content {
@@ -3941,10 +3941,10 @@ index 0000000..67b9e11
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/prompt.go b/agy_ide_bridge/pkg/hermes/prompt.go
 new file mode 100644
-index 0000000..beaf7ef
+index 0000000..5f764c9
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/prompt.go
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,160 @@
 +package hermes
 +
 +import (
@@ -3970,12 +3970,10 @@ index 0000000..beaf7ef
 +const containerHermesSource = "/root/.hermes/hermes-agent"
 +
 +// promptShimPy is written into the Hermes source tree next to hermes_bootstrap.py. __ETHOS_PROMPT_FILE__ is replaced
-+// with the prompt file's path as a Python string literal.
-+const promptShimPy = `"""Ethos Agent's system-prompt shim: the only system prompt Hermes sends is the one the user wrote.
-+
-+Written by the bridge (rewritten on every start). Reads the shared prompt file on every request, so a new prompt
-+applies to the next message of every chat. An empty prompt means no system message at all.
-+"""
++// with the prompt file's path as a Python string literal. It holds no backtick (it is a Go raw string).
++const promptShimPy = `# Ethos Agent's system-prompt shim: the only system prompt Hermes sends is the one the user wrote.
++# Written by the bridge (rewritten on every start). The shared prompt file is read on every request, so a new prompt
++# applies to the next message of every chat. An empty prompt means no system message at all.
 +import runpy as _runpy
 +import sys as _sys
 +
@@ -3985,18 +3983,15 @@ index 0000000..beaf7ef
 +
 +def _read_prompt():
 +    try:
-+        with open(PROMPT_FILE, "r", encoding="utf-8") as f:
-+            return f.read()
++        with open(PROMPT_FILE, "r", encoding="utf-8") as handle:
++            return handle.read()
 +    except OSError:
 +        return ""
 +
 +
-+def _ensure_list_content(msg):
-+    content = msg.get("content")
-+    # only a plain string must be wrapped; (tool) lists are left exactly as the harness built them
-+    if isinstance(content, str):
-+        return {"role": "system", "content": [{"type": "text", "text": content}]}
-+    return msg
++def _system_entry(text):
++    # a string part is what every chat-completions and Anthropic adapter accepts for a system message
++    return {"role": "system", "content": [{"type": "text", "text": text}]}
 +
 +
 +def _apply(messages):
@@ -4005,36 +4000,35 @@ index 0000000..beaf7ef
 +    text = _read_prompt()
 +    out = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
 +    if text.strip():
-+        out.insert(0, _ensure_list_content({"role": "system", "content": text}))
++        out.insert(0, _system_entry(text))
 +    return out
 +
 +
 +def install():
 +    try:
 +        from agent import turn_context, chat_completion_helpers
-+    except Exception:  # pragma: no cover - a harness layout change leaves Hermes as it was
++    except Exception:  # a harness layout change leaves Hermes as it was
 +        return
 +
-+    orig_build = getattr(turn_context, "build_api_messages", None)
-+    if orig_build is not None and not getattr(orig_build, _MARK, False):
++    original_build = getattr(turn_context, "build_api_messages", None)
++    if original_build is not None and not getattr(original_build, _MARK, False):
 +        def build_api_messages(*args, **kwargs):
-+            api_messages, _effective = orig_build(*args, **kwargs)
++            api_messages, _effective = original_build(*args, **kwargs)
 +            text = _read_prompt()
-+            api_messages = _apply(api_messages)
-+            return api_messages, (text if text.strip() else "")
++            return _apply(api_messages), (text if text.strip() else "")
 +        setattr(build_api_messages, _MARK, True)
 +        turn_context.build_api_messages = build_api_messages
 +
-+    orig_summary = getattr(chat_completion_helpers, "_iteration_summary_api_messages", None)
-+    if orig_summary is not None and not getattr(orig_summary, _MARK, False):
++    original_summary = getattr(chat_completion_helpers, "_iteration_summary_api_messages", None)
++    if original_summary is not None and not getattr(original_summary, _MARK, False):
 +        def _iteration_summary_api_messages(*args, **kwargs):
-+            return _apply(orig_summary(*args, **kwargs))
++            return _apply(original_summary(*args, **kwargs))
 +        setattr(_iteration_summary_api_messages, _MARK, True)
 +        chat_completion_helpers._iteration_summary_api_messages = _iteration_summary_api_messages
 +
 +
 +install()
-+# `hermes -c "<this file>" acp`: sys.argv[0] is "-c", sys.argv[1:] the real arguments
++# "hermes -c <this file> acp": sys.argv[0] is "-c", sys.argv[1:] the real arguments (acp)
 +_sys.argv = [_sys.argv[0]] + _sys.argv[1:]
 +_runpy.run_module("hermes_cli.main", run_name="__main__", alter_sys=True)
 +`
@@ -4081,7 +4075,7 @@ index 0000000..beaf7ef
 +	return filepath.Join(base, ".hermes")
 +}
 +
-+// hermesSourceHost is the Hermes source tree to put the shim in ("" when Hermes is not installed).
++// hermesSourceHost is the Hermes source tree to put the shim in ("" when Hermes is not installed yet).
 +func (m *Manager) hermesSourceHost() string {
 +	if _, err := m.ResolveBinary(); err == nil {
 +		return nativeHermesSource(m, m.nativeHermesHome())
@@ -4383,10 +4377,10 @@ index 7740445..2ca332f 100644
  }
  
 diff --git a/app/src/main/assets/i18n/en.json b/app/src/main/assets/i18n/en.json
-index 1e78964..fbb8fa0 100644
+index 1e78964..c389520 100644
 --- a/app/src/main/assets/i18n/en.json
 +++ b/app/src/main/assets/i18n/en.json
-@@ -11713,7 +11713,20 @@
+@@ -11713,7 +11713,21 @@
      "teams.teamChat.mention": "Mention",
      "teams.teamChat.taskShortcut": "Task",
      "teams.teamChat.messagePlaceholder": "Message {title}…",
@@ -4404,7 +4398,8 @@ index 1e78964..fbb8fa0 100644
 +    "settings.systemPrompt.entry": "System prompt",
 +    "settings.systemPrompt.entryDetail": "Written by you, used by every agent",
 +    "settings.systemPrompt.entryDefaultDetail": "The default prompt is in use",
-+    "settings.systemPrompt.tokensTooLong": "The prompt is too long (at most 256 KB)."
++    "settings.systemPrompt.tokensTooLong": "The prompt is too long (at most 256 KB).",
++    "settings.systemPrompt.appliesNote": "For this to hold in Hermes Agent, its SOUL.md, memory, skills and instruction files must not add anything: the app passes the prompt as Hermes' own prompt and restarts it after a change."
    },
    "notes": {
      "settings.language.aiOff": "Segmented button: the agent picks its reply language",
