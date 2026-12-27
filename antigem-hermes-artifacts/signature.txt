@@ -1,0 +1,17 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=AgentX Hermes Build, O=AgentX, OU=Mobile, C=NP
+Signer #1 certificate SHA-256 digest: d270dbaeee234d1ceba078bda3ba80baae285615de62bcbc49f59ed60a9d8201
+Signer #1 certificate SHA-1 digest: 6a61e8305228b3391aa10b74f440cfa594ab91ef
+Signer #1 certificate MD5 digest: 11398d904ee81b998ebdccc4fed7cc24
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+Signer #1 public key SHA-256 digest: 372542d74bb74e99ca42153771a03baac389b304f1ab5b2cef1d80d027aeeb50
+Signer #1 public key SHA-1 digest: 244af30d98e1c9f6966f791e1d93979dbe99cdda
+Signer #1 public key MD5 digest: 9c821d5d6b71e4224c0916a1afc455de

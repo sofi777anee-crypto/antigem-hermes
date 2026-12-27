@@ -441,10 +441,10 @@ index 7298d57..b348666 100644
  	}
 diff --git a/agy_ide_bridge/pkg/hermes/attention.go b/agy_ide_bridge/pkg/hermes/attention.go
 new file mode 100644
-index 0000000..b232bde
+index 0000000..6d094ab
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/attention.go
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,129 @@
 +package hermes
 +
 +import (
@@ -568,12 +568,7 @@ index 0000000..b232bde
 +	if chosen == "" {
 +		outcome = map[string]interface{}{"outcome": "cancelled"}
 +	} else {
-+		if !approve {
-+			// A reject option answered as "selected" still denies the tool.
-+			if a.Action == "deny" || a.Action == "reject" {
-+				chosen = chosen
-+			}
-+		}
++		// A reject option answered as "selected" still denies the tool.
 +		outcome = map[string]interface{}{"outcome": "selected", "optionId": chosen}
 +	}
 +	raw, _ := json.Marshal(map[string]interface{}{"outcome": outcome})

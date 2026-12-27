@@ -58,7 +58,10 @@ jobs:
           # pkg/buildinfo embeds version.json, which the app's Gradle build copies in
           cp ../version.json pkg/buildinfo/version.json
           go build . ./pkg/...
-          go vet ./pkg/agentprompt/ ./pkg/opencode/ ./pkg/dsh/ ./pkg/hermes/
+          go vet ./... 2>&1 | tee /tmp/vet.txt
+          # only failures in the files this repo adds or rewrites stop the build (upstream has its own ones)
+          if grep -E '^(pkg/agentprompt|pkg/opencode|pkg/dsh|pkg/hermes)/' /tmp/vet.txt; then exit 1; fi
+          if grep -E '^main\.go' /tmp/vet.txt; then exit 1; fi
       - name: Apply Ethos Agent identity and icons
         run: |
           python3 -m pip install Pillow==11.3.0
