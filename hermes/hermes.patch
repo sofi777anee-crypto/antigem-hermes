@@ -2715,7 +2715,7 @@ index 0000000..7e5a07e
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 new file mode 100644
-index 0000000..fb1351b
+index 0000000..a9e031e
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 @@ -0,0 +1,1214 @@
@@ -3320,7 +3320,7 @@ index 0000000..fb1351b
 +        val model = sessionModels[id] ?: conv.modelId
 +        if (model.isNotBlank()) {
 +            _selectedModelId.value = model
-+            synchronized(lock) { transcript.setContextModel(model) }
++            synchronized(lock) { transcript.updateContextModel(model) }
 +        }
 +        backendScope.launch {
 +            val cwd = workspacePath(conv) ?: defaultCwd()
@@ -3586,7 +3586,7 @@ index 0000000..fb1351b
 +        if (pick == cur) return
 +        _selectedModelId.value = pick
 +        if (rememberChoices) prefs.setModel(pick)
-+        synchronized(lock) { transcript.setContextModel(pick) }
++        synchronized(lock) { transcript.updateContextModel(pick) }
 +        if (conv != null) {
 +            store.currentConversation.value = conv.copy(modelId = pick)
 +            sessionModels[conv.id] = pick
@@ -3735,7 +3735,7 @@ index 0000000..fb1351b
 +                if (rememberChoices && (newSession || prefs.model.value.isBlank())) prefs.setModel(chosen)
 +                synchronized(lock) {
 +                    transcript.parseModels(models)
-+                    transcript.setContextModel(chosen)
++                    transcript.updateContextModel(chosen)
 +                }
 +                if (cur != null && cur.modelId != chosen) store.currentConversation.value = cur.copy(modelId = chosen)
 +            }
@@ -3747,7 +3747,7 @@ index 0000000..fb1351b
 +        if (modelId.isBlank()) return
 +        _selectedModelId.value = modelId
 +        if (rememberChoices) prefs.setModel(modelId)
-+        synchronized(lock) { transcript.setContextModel(modelId) }
++        synchronized(lock) { transcript.updateContextModel(modelId) }
 +        val conv = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES }
 +        if (conv != null) {
 +            store.currentConversation.value = conv.copy(modelId = modelId)
@@ -3965,7 +3965,7 @@ index 0000000..588eddd
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesTranscript.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesTranscript.kt
 new file mode 100644
-index 0000000..5a6d2e8
+index 0000000..e037a9d
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesTranscript.kt
 @@ -0,0 +1,373 @@
@@ -4301,7 +4301,7 @@ index 0000000..5a6d2e8
 +    }
 +
 +    /** Keeps usage/turn model labels in step right after the user picks another model. */
-+    fun setContextModel(model: String?) {
++    fun updateContextModel(model: String?) {
 +        if (!model.isNullOrBlank()) contextModel = model
 +    }
 +
