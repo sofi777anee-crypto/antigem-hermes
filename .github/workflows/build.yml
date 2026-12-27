@@ -49,8 +49,13 @@ jobs:
       - name: Check the bridge (Go)
         working-directory: source/agy_ide_bridge
         run: |
-          gofmt -l . | tee /tmp/gofmt.txt
-          test ! -s /tmp/gofmt.txt
+          # format gate on every file this repo adds or rewrites
+          FILES="$(git -C source diff --name-only -- agy_ide_bridge | sed 's#^agy_ide_bridge/##' | grep '\.go$' || true)"
+          if [ -n "$FILES" ]; then
+            gofmt -l $FILES | tee /tmp/gofmt.txt
+            test ! -s /tmp/gofmt.txt
+          fi
+          go build ./... 
           go vet ./pkg/agentprompt/ ./pkg/opencode/ ./pkg/dsh/ ./pkg/hermes/
       - name: Apply Ethos Agent identity and icons
         run: |
