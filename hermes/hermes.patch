@@ -130,7 +130,7 @@ index 7243d8e..85c4e4d 100644
  		hubMgr.Stop()
 diff --git a/agy_ide_bridge/pkg/agentprompt/agentprompt.go b/agy_ide_bridge/pkg/agentprompt/agentprompt.go
 new file mode 100644
-index 0000000..b45b276
+index 0000000..b15551f
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/agentprompt/agentprompt.go
 @@ -0,0 +1,178 @@
@@ -266,7 +266,7 @@ index 0000000..b45b276
 +func (s *Store) Handler(w http.ResponseWriter, r *http.Request) {
 +	switch r.Method {
 +	case http.MethodGet:
-+		text, custom := s.ReadFile()
++		_, custom := s.ReadFile()
 +		writeJSON(w, http.StatusOK, map[string]interface{}{
 +			"prompt":  s.Resolve(),
 +			"default": Default,
@@ -3941,7 +3941,7 @@ index 0000000..67b9e11
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/prompt.go b/agy_ide_bridge/pkg/hermes/prompt.go
 new file mode 100644
-index 0000000..5f764c9
+index 0000000..a5a1c9a
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/prompt.go
 @@ -0,0 +1,160 @@
@@ -4099,11 +4099,11 @@ index 0000000..5f764c9
 +		return nil
 +	}
 +	path := filepath.Join(src, promptShimName)
-+	body := []byte(m.promptShimSource())
++	body := m.promptShimSource()
 +	if cur, err := os.ReadFile(path); err == nil && string(cur) == body {
 +		return nil
 +	}
-+	return os.WriteFile(path, body, 0o644)
++	return os.WriteFile(path, []byte(body), 0o644)
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/scheduler.go b/agy_ide_bridge/pkg/hermes/scheduler.go
 new file mode 100644
