@@ -30,7 +30,7 @@ as Ethos Agent's default and can be rewritten from scratch, emptied (no system p
   Codex preflight. A missing prompt file falls back to the default baked into the plugin; an empty file sends no
   system prompt.
 
-The file is `~/.antigem_bridge/agent-prompt.txt`, served by the bridge at `GET/POST/DELETE /api/agent-prompt`.
+The file is `~/.antigem_bridge/agent-prompt.txt`, served by the bridge at `GET/POST/PUT/DELETE /api/agent-prompt`.
 All three read it fresh on every request; saving also stops the Hermes process so its next start is clean.
 
 ## The agents offered

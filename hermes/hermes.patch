@@ -1,15 +1,15 @@
 diff --git a/agy_ide_bridge/main.go b/agy_ide_bridge/main.go
-index 7243d8e..d6b4618 100644
+index 7243d8e..aca4cc8 100644
 --- a/agy_ide_bridge/main.go
 +++ b/agy_ide_bridge/main.go
-@@ -23,6 +23,7 @@ import (
+@@ -22,6 +22,7 @@ import (
+ 	// DNS for Android (no /etc/resolv.conf there); a package so `go build main.go` includes it too
  	_ "gemini-server/pkg/androiddns"
  	// Let's Encrypt roots for Android 7.0 (its system store has none); see pkg/androidcerts
- 	_ "gemini-server/pkg/androidcerts"
 +	"gemini-server/pkg/agentprompt"
+ 	_ "gemini-server/pkg/androidcerts"
  	"gemini-server/pkg/attention"
  	"gemini-server/pkg/checkpoint"
- 	"gemini-server/pkg/claude"
 @@ -30,6 +31,7 @@ import (
  	"gemini-server/pkg/config"
  	"gemini-server/pkg/dsh"
@@ -98,12 +98,11 @@ index 7243d8e..d6b4618 100644
  
  	// Project checkpoints: a hidden copy of the project before each chat message (any agent), restore with preview
  	mux.Handle("/api/checkpoints/", checkpoint.NewManager(cfg.HomeDir))
-@@ -593,6 +624,19 @@ func main() {
+@@ -593,6 +624,18 @@ func main() {
  	mux.HandleFunc("/api/abort", h.AbortHandler)
  	mux.HandleFunc("/api/conversations", h.ConversationsHandler)
  	mux.HandleFunc("/api/system-prompt", h.SystemPromptHandler)
-+	// the one system prompt every agent uses (Settings → System Prompt; pkg/agentprompt). Saving one restarts the
-+	// agents whose prompt is baked in at start, so it applies everywhere, including open chats.
++	// the one system prompt every agent uses (Settings → System Prompt; pkg/agentprompt).
 +	agentPromptStore := agentprompt.New(cfg.HomeDir)
 +	mux.HandleFunc("/api/agent-prompt", func(w http.ResponseWriter, r *http.Request) {
 +		agentPromptStore.Handler(w, r)
@@ -118,7 +117,7 @@ index 7243d8e..d6b4618 100644
  	mux.HandleFunc("/api/projects", h.ProjectsHandler)
  	mux.HandleFunc("/api/projects/add", h.ProjectsAddHandler)
  	mux.HandleFunc("/api/projects/remove", h.ProjectsRemoveHandler)
-@@ -927,6 +971,9 @@ func main() {
+@@ -927,6 +970,9 @@ func main() {
  	if dshMgr != nil {
  		dshMgr.StopAll()
  	}
@@ -4778,9 +4777,28 @@ index 0000000..e301925
 +	}
 +}
 diff --git a/agy_ide_bridge/pkg/opencode/providers.go b/agy_ide_bridge/pkg/opencode/providers.go
-index 7740445..2ca332f 100644
+index 7740445..1490525 100644
 --- a/agy_ide_bridge/pkg/opencode/providers.go
 +++ b/agy_ide_bridge/pkg/opencode/providers.go
+@@ -140,12 +140,12 @@ func variantsForModel(kind, modelID string, efforts []string) []map[string]inter
+ }
+ 
+ type CustomProvider struct {
+-	ID         string            `json:"id"`
+-	Name       string            `json:"name"`
+-	Kind       string            `json:"kind"`
+-	BaseURL    string            `json:"base_url"`
+-	APIKey     string            `json:"api_key,omitempty"`
+-	Headers    map[string]string `json:"headers,omitempty"`
++	ID      string            `json:"id"`
++	Name    string            `json:"name"`
++	Kind    string            `json:"kind"`
++	BaseURL string            `json:"base_url"`
++	APIKey  string            `json:"api_key,omitempty"`
++	Headers map[string]string `json:"headers,omitempty"`
+ 	// TimeoutSec is the response header / stream chunk timeout in seconds; 0 = OpenCode's default.
+ 	TimeoutSec int           `json:"timeout_sec,omitempty"`
+ 	Models     []CustomModel `json:"models"`
 @@ -311,6 +311,10 @@ func (m *Manager) writeConfig() error {
  	if len(policies) > 0 {
  		cfg["policies"] = policies
