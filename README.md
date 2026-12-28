@@ -22,12 +22,16 @@ as Ethos Agent's default and can be rewritten from scratch, emptied (no system p
 - **DeepSeek Harness**: a generated profile plugin (`antigem-ethos-prompt.mjs`) registers one `complete` prompt
   section read from the file, so dsh's harness identity, persona and tool guidance are dropped; the instruction
   file (`AGENTS.md`) and time-context rows are turned off and the optional runtime context is suppressed.
-- **Hermes Agent**: a shim (`agy_ethos_prompt_shim.py`) written into the Hermes source tree makes
-  `agent.turn_context.build_api_messages` (and the compaction summary) return only the file's text as the system
-  message, in new and resumed chats alike, ignoring SOUL.md, memory, skills and cached session prompts.
+- **Hermes Agent**: the bridge writes a native Hermes plugin (`$HERMES_HOME/plugins/ethos-agent-prompt/`,
+  also mirrored into the Ubuntu container's `/root/.hermes/plugins/`) and enables it through Hermes' own config
+  helper so `plugins.disabled` cannot keep it off. Its `llm_request` middleware rewrites every chat, Anthropic,
+  Bedrock and Codex request so the user's prompt is the only system/developer instruction (SOUL.md, memory, skills,
+  instruction files and cached session prompts are dropped), also wrapping Hermes' auxiliary request builder and
+  Codex preflight. A missing prompt file falls back to the default baked into the plugin; an empty file sends no
+  system prompt.
 
 The file is `~/.antigem_bridge/agent-prompt.txt`, served by the bridge at `GET/POST/DELETE /api/agent-prompt`.
-OpenCode and dsh read it on every request; Hermes is restarted when it changes.
+All three read it fresh on every request; saving also stops the Hermes process so its next start is clean.
 
 ## The agents offered
 
@@ -50,8 +54,8 @@ stay compiled but are never offered or enabled by default.
 
 GitHub Actions runs on push to `main` (or manually). Required repository secrets:
 
-- `ETHOS_KEYSTORE_BASE64` — base64 of the persistent Ethos signing keystore (`app/release.jks`, alias `ethos`)
-- `ETHOS_KEYSTORE_PASSWORD` — its password
+- `AGENTX_KEYSTORE_BASE64` — base64 of the persistent Ethos signing keystore (`app/release.jks`, alias `agentx`)
+- `AGENTX_KEYSTORE_PASSWORD` — its password (`ETHOS_KEYSTORE_PASSWORD` in the build)
 
 Outputs are uploaded as the `Ethos-Agent-2.0.9` workflow artifact (APK, source archive, mapping, signature and
 manifest dumps, SHA256SUMS).

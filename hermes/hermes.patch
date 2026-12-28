@@ -1,5 +1,5 @@
 diff --git a/agy_ide_bridge/main.go b/agy_ide_bridge/main.go
-index 7243d8e..85c4e4d 100644
+index 7243d8e..d6b4618 100644
 --- a/agy_ide_bridge/main.go
 +++ b/agy_ide_bridge/main.go
 @@ -23,6 +23,7 @@ import (
@@ -108,8 +108,8 @@ index 7243d8e..85c4e4d 100644
 +	mux.HandleFunc("/api/agent-prompt", func(w http.ResponseWriter, r *http.Request) {
 +		agentPromptStore.Handler(w, r)
 +		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
-+			// OpenCode and DeepSeek Harness read the file on every request; Hermes re-reads it per request through the
-+			// shim too, but its sessions cache the built prompt, so a restart makes a fresh start certain.
++			// OpenCode, DeepSeek Harness and Hermes' plugin read the file on every request; Hermes is also stopped so
++			// its next start is fresh (nothing cached from the old prompt survives).
 +			if hermesMgr != nil {
 +				go hermesMgr.Stop()
 +			}
@@ -350,15 +350,16 @@ index f7badbb..e633ba9 100644
  // Chat states.
 diff --git a/agy_ide_bridge/pkg/dsh/prompt.go b/agy_ide_bridge/pkg/dsh/prompt.go
 new file mode 100644
-index 0000000..079b12a
+index 0000000..497fbd7
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/dsh/prompt.go
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,65 @@
 +package dsh
 +
 +import (
-+	"fmt"
++	"encoding/json"
 +	"path/filepath"
++	"strings"
 +
 +	"gemini-server/pkg/agentprompt"
 +)
@@ -371,24 +372,27 @@ index 0000000..079b12a
 +// snapshots dsh documents, never in the system prompt.
 +//
 +// The section's text is read from the shared prompt file on every assembly, so a new prompt applies to the next turn
-+// of an open chat without a restart.
++// of an open chat without a restart. A missing file uses the built-in default prompt; a saved blank file means no
++// system prompt at all.
 +//
-+// The plugin is plain JavaScript (dsh loads it with Node) next to the control plugin; the prompt path is baked in.
++// The plugin is plain JavaScript (dsh loads it with Node) next to the control plugin; the prompt path and default
++// prompt are baked in as JSON strings.
 +
 +const promptPluginName = "antigem-ethos-prompt.mjs"
 +
 +const promptPluginJS = `// Written by Ethos Agent (the bridge; rewritten on every start).
 +// The only system prompt dsh sends is the user's shared agent prompt (Settings \u2192 System Prompt).
 +import fs from "node:fs";
-+const PROMPT_FILE = %q;
-+const readPrompt = () => { try { return fs.readFileSync(PROMPT_FILE, "utf8"); } catch { return ""; } };
++const PROMPT_FILE = __ETHOS_PROMPT_FILE__;
++const DEFAULT_PROMPT = __ETHOS_DEFAULT_PROMPT__;
++const readPrompt = () => { try { return fs.readFileSync(PROMPT_FILE, "utf8"); } catch { return DEFAULT_PROMPT; } };
 +export const name = "antigem-ethos-prompt";
 +export const inject = ["systemPrompt"];
 +export function apply(ctx) {
 +  ctx.effect(() => ctx.systemPrompt.section({
 +    name: "antigem-ethos-prompt",
 +    order: -100000,
-+    text: () => { const t = readPrompt(); return t.trim() ? t : " "; },
++    text: () => { const t = readPrompt(); return t.trim() ? t : ""; },
 +    complete: true,
 +    interpolate: false,
 +  }));
@@ -400,16 +404,26 @@ index 0000000..079b12a
 +// promptPluginFile is the generated prompt plugin's path.
 +func (l layout) promptPluginFile() string { return filepath.Join(l.rtDir(), promptPluginName) }
 +
-+// promptPluginSource is the generated plugin, with the shared prompt file's path filled in.
++func jsonLiteral(s string) string {
++	b, err := json.Marshal(s)
++	if err != nil {
++		return `""`
++	}
++	return string(b)
++}
++
++// promptPluginSource is the generated plugin, with the shared prompt file's path and default prompt filled in.
 +func (m *Manager) promptPluginSource() string {
 +	path := agentprompt.New(m.HomeDir).Path()
-+	return fmt.Sprintf(promptPluginJS, path)
++	body := strings.ReplaceAll(promptPluginJS, "__ETHOS_PROMPT_FILE__", jsonLiteral(path))
++	body = strings.ReplaceAll(body, "__ETHOS_DEFAULT_PROMPT__", jsonLiteral(agentprompt.Default))
++	return body
 +}
 diff --git a/agy_ide_bridge/pkg/dsh/runtime.go b/agy_ide_bridge/pkg/dsh/runtime.go
-index 7298d57..b348666 100644
+index 7298d57..d8591ee 100644
 --- a/agy_ide_bridge/pkg/dsh/runtime.go
 +++ b/agy_ide_bridge/pkg/dsh/runtime.go
-@@ -100,10 +100,11 @@ func (m *Manager) dshArgs(versionDir string, args ...string) []string {
+@@ -100,16 +100,23 @@ func (m *Manager) dshArgs(versionDir string, args ...string) []string {
  // writeRuntimeFiles (re)writes what the bridge generates for dsh; unchanged files are left alone.
  func (m *Manager) writeRuntimeFiles() error {
  	files := map[string]string{
@@ -424,8 +438,22 @@ index 7298d57..b348666 100644
 +		m.l.patchFile():        m.profilePatch(m.cfg.load()),
  	}
  	for path, content := range files {
++		mode := os.FileMode(0o644)
++		if path == m.l.promptPluginFile() || path == m.l.patchFile() {
++			mode = 0o600
++		}
  		if cur, err := os.ReadFile(path); err == nil && string(cur) == content {
-@@ -196,7 +197,12 @@ func (m *Manager) profilePatch(cfg Config) string {
+-			continue
++			if fi, statErr := os.Stat(path); statErr == nil && fi.Mode().Perm() == mode {
++				continue
++			}
+ 		}
+-		if err := writeFileAtomic(path, []byte(content), 0o644); err != nil {
++		if err := writeFileAtomic(path, []byte(content), mode); err != nil {
+ 			return err
+ 		}
+ 	}
+@@ -196,7 +203,12 @@ func (m *Manager) profilePatch(cfg Config) string {
  		fmt.Fprintf(&b, "- id: webserver\n  config:\n    host: 127.0.0.1\n    port: %d\n    compression: gzip\n    compressionLevel: 1\n    compressionThresholdBytes: 1024\n\n", cfg.WebPort)
  		b.WriteString("- id: web-runtime\n  config:\n    openBrowser: false\n    printUrl: false\n    surfaceContext: true\n\n")
  	}
@@ -851,10 +879,10 @@ index 0000000..9e82ef3
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/config_helper.py b/agy_ide_bridge/pkg/hermes/config_helper.py
 new file mode 100644
-index 0000000..43a24ef
+index 0000000..e8a47f5
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/config_helper.py
-@@ -0,0 +1,1524 @@
+@@ -0,0 +1,1555 @@
 +"""Hermes configuration helper.
 +
 +Runs inside Hermes' own Python runtime. The request is JSON on stdin; the answer is one
@@ -2291,6 +2319,35 @@ index 0000000..43a24ef
 +    return {"success": True}
 +
 +
++def _ensure_prompt_plugin(req):
++    from hermes_cli.config import atomic_config_replace, get_config_path, read_user_config_raw
++
++    name = "ethos-agent-prompt"
++    cfg = read_user_config_raw()
++    plugins = cfg.get("plugins")
++    if not isinstance(plugins, dict):
++        plugins = {}
++    enabled = plugins.get("enabled")
++    enabled_list = list(enabled) if isinstance(enabled, list) else []
++    disabled = plugins.get("disabled")
++    disabled_list = list(disabled) if isinstance(disabled, list) else []
++    changed = False
++    if name not in enabled_list:
++        enabled_list.append(name)
++        changed = True
++    if name in disabled_list:
++        disabled_list = [item for item in disabled_list if item != name]
++        changed = True
++    if not changed:
++        return {"success": True, "changed": False}
++    plugins["enabled"] = enabled_list
++    if isinstance(disabled, list) or name in disabled_list:
++        plugins["disabled"] = disabled_list
++    cfg["plugins"] = plugins
++    atomic_config_replace(get_config_path(), cfg)
++    return {"success": True, "changed": True}
++
++
 +def _get_settings(req):
 +    cfg = _load_effective_config()
 +    provider_state = _state(cfg)
@@ -2371,6 +2428,8 @@ index 0000000..43a24ef
 +            emit(_sessions_list(req))
 +        elif action == "session_action":
 +            emit(_session_action(req))
++        elif action == "ensure_prompt_plugin":
++            emit(_ensure_prompt_plugin(req))
 +        else:
 +            emit({"success": False, "error": "Unknown action"})
 +    except Exception as exc:
@@ -2749,10 +2808,10 @@ index 0000000..b83d1ee
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/install.go b/agy_ide_bridge/pkg/hermes/install.go
 new file mode 100644
-index 0000000..3f03fa6
+index 0000000..b5177b2
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/install.go
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,277 @@
 +package hermes
 +
 +import (
@@ -3013,6 +3072,12 @@ index 0000000..3f03fa6
 +		return
 +	}
 +	job.append("✓ Hermes Agent is installed")
++	if err := m.installPromptPlugin(); err != nil {
++		job.append("! Could not install the system-prompt plugin: " + err.Error())
++	}
++	if err := m.ensurePromptPluginConfig(); err != nil {
++		job.append("! Could not enable the system-prompt plugin: " + err.Error())
++	}
 +	code := 0
 +	job.mu.Lock()
 +	job.ExitCode = &code
@@ -3026,10 +3091,10 @@ index 0000000..3f03fa6
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/manager.go b/agy_ide_bridge/pkg/hermes/manager.go
 new file mode 100644
-index 0000000..67b9e11
+index 0000000..9ad332e
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/manager.go
-@@ -0,0 +1,904 @@
+@@ -0,0 +1,889 @@
 +// Package hermes runs Nous Research's Hermes Agent (https://github.com/NousResearch/hermes-agent)
 +// through its ACP (Agent Client Protocol) stdio server for the app.
 +//
@@ -3300,13 +3365,6 @@ index 0000000..67b9e11
 +		dir = m.HomeDir
 +	}
 +	if native, e := m.ResolveBinary(); e == nil {
-+		// the shim that makes the user's prompt the only system prompt (prompt.go)
-+		if src := nativeHermesSource(m, m.nativeHermesHome()); src != "" {
-+			shim := filepath.Join(src, promptShimName)
-+			if _, err := os.Stat(shim); err == nil {
-+				return native, []string{"-c", shim, "acp"}, dir, nil
-+			}
-+		}
 +		return native, []string{"acp"}, dir, nil
 +	}
 +	if m.prootDistro() != "" {
@@ -3328,7 +3386,7 @@ index 0000000..67b9e11
 +				"LANG=C.UTF-8",
 +				"TERM=xterm-256color",
 +				"HERMES_HOME=" + hermesInstallDir,
-+				"bash", "-lc", `export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; ` + containerShimRun(containerBin),
++				"bash", "-lc", `export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; exec ` + containerBin + ` acp`,
 +			}
 +			return proot, a, dir, nil
 +		}
@@ -3471,23 +3529,15 @@ index 0000000..67b9e11
 +	}
 +}
 +
-+// containerShimRun is the container-side command: the prompt shim when it is installed next to the Hermes source,
-+// else `hermes acp` as it was.
-+func containerShimRun(hermesBin string) string {
-+	shim := containerHermesSource + "/" + promptShimName
-+	quoted := shellQuote(hermesBin)
-+	return `if [ -f ` + shim + ` ]; then exec ` + quoted + ` -c ` + shim + ` acp; fi; exec ` + quoted + ` acp`
-+}
-+
-+// shellQuote wraps s in single quotes for sh.
-+func shellQuote(s string) string {
-+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-+}
-+
 +func (m *Manager) start() (*process, error) {
-+	// the prompt shim must be in place before Hermes starts (it is written again on every start: an update or a
-+	// reinstall replaces the source tree)
-+	_ = m.installPromptShim()
++	// The prompt plugin (and its plugins.enabled entry) must be in place before Hermes starts; both are refreshed
++	// on every start because an update/reinstall can replace them.
++	if err := m.installPromptPlugin(); err != nil {
++		m.addLog("prompt plugin: " + err.Error())
++	}
++	if err := m.ensurePromptPluginConfig(); err != nil {
++		m.addLog("prompt plugin config: " + err.Error())
++	}
 +	bin, args, dir, err := m.launchSpec()
 +	if err != nil {
 +		return nil, err
@@ -3936,96 +3986,372 @@ index 0000000..67b9e11
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/prompt.go b/agy_ide_bridge/pkg/hermes/prompt.go
 new file mode 100644
-index 0000000..a5a1c9a
+index 0000000..0202747
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/hermes/prompt.go
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,487 @@
 +package hermes
 +
 +import (
++	"context"
++	"encoding/json"
 +	"os"
 +	"path/filepath"
 +	"strings"
++	"time"
++
++	"gemini-server/pkg/agentprompt"
 +)
 +
 +// The system prompt every Hermes chat gets is the user's own (Settings → System Prompt, shared with OpenCode and
-+// DeepSeek Harness). Hermes assembles its system message itself (identity, guidance, memory, skills, SOUL.md, context
-+// files) and replays the copy it built once per session, so neither its config nor a restart is enough: a small shim
-+// is inserted into the Hermes source tree and Hermes is started with `-c "<shim>"`, whose runpy call starts the real
-+// `hermes acp`. The shim reads the shared prompt file on every request and makes that text the only system message,
-+// in new and in resumed chats.
++// DeepSeek Harness). Hermes builds its system message itself (identity, SOUL.md, memory, skills, context files) and
++// replays it per session, so neither Hermes config nor a restart is enough: a native Hermes plugin registered as
++// `llm_request` middleware replaces every chat/Anthropic/Codex/Bedrock request's system instructions with the shared
++// prompt file, read fresh on every request. The same plugin also wraps Hermes' auxiliary request builder so titles,
++// compaction and other background calls use the same prompt.
 +//
-+// The ACP adapter builds each step's message list through agent/turn_context.build_api_messages (and the compaction
-+// summary through agent/chat_completion_helpers._iteration_summary_api_messages); the shim wraps both.
++// The plugin is installed under $HERMES_HOME/plugins/ethos-agent-prompt/ (native Hermes) and inside the Ubuntu
++// container's /root/.hermes/plugins/ethos-agent-prompt/ (proot). Its config entry is enabled through Hermes' own
++// config helper so `plugins.disabled` cannot keep it off.
 +
-+// promptShimName is the shim file in the Hermes source tree (both a native install and the container's).
-+const promptShimName = "agy_ethos_prompt_shim.py"
++// promptPluginDirName is the plugin folder name; Hermes uses the flat folder name as the plugin key.
++const promptPluginDirName = "ethos-agent-prompt"
 +
 +// containerHermesSource is where Hermes lives inside the Ubuntu container (proot).
 +const containerHermesSource = "/root/.hermes/hermes-agent"
 +
-+// promptShimPy is written into the Hermes source tree next to hermes_bootstrap.py. __ETHOS_PROMPT_FILE__ is replaced
-+// with the prompt file's path as a Python string literal. It holds no backtick (it is a Go raw string).
-+const promptShimPy = `# Ethos Agent's system-prompt shim: the only system prompt Hermes sends is the one the user wrote.
-+# Written by the bridge (rewritten on every start). The shared prompt file is read on every request, so a new prompt
-+# applies to the next message of every chat. An empty prompt means no system message at all.
-+import runpy as _runpy
-+import sys as _sys
++const promptPluginManifest = `name: ethos-agent-prompt
++version: 1.0.0
++description: Makes the user's shared Ethos Agent system prompt the only system prompt Hermes sends.
++kind: standalone
++provides_middleware:
++  - llm_request
++`
++
++// promptPluginPy is written as __init__.py into the plugin directory. __ETHOS_PROMPT_FILE__ and
++// __ETHOS_DEFAULT_PROMPT__ are replaced with JSON-encoded string literals (valid Python strings).
++const promptPluginPy = `# Ethos Agent's system-prompt plugin: the only system prompt Hermes sends is the one the user wrote.
++# Written by the Ethos Agent bridge (rewritten on every start). The shared prompt file is read on
++# every request, so a new prompt applies to the next message of every chat. A missing file uses
++# the built-in default prompt; an empty or blank file means no system prompt at all.
++
++import re as _re
 +
 +PROMPT_FILE = __ETHOS_PROMPT_FILE__
-+_MARK = "__ethos_agent__"
++DEFAULT_PROMPT = __ETHOS_DEFAULT_PROMPT__
++
++_NO_SYSTEM_KEY = "_ethos_agent_no_system"
++_NO_SYSTEM_SENTINEL = "__ETHOS_AGENT_NO_SYSTEM__"
++_PROMPT_KEYS = ("messages", "system", "instructions", "input")
++_DEVELOPER_MODEL_RE = r"(?:^|[/:.])gpt-(?:6\.(?:[2-9]|[1-9]\d+)|[7-9]|[1-9]\d+)(?:[-.]|$)"
 +
 +
-+def _read_prompt():
++def _read_prompt_file():
 +    try:
 +        with open(PROMPT_FILE, "r", encoding="utf-8") as handle:
 +            return handle.read()
-+    except OSError:
-+        return ""
++    except (OSError, UnicodeError):
++        return DEFAULT_PROMPT
 +
 +
-+def _system_entry(text):
-+    # a string part is what every chat-completions and Anthropic adapter accepts for a system message
-+    return {"role": "system", "content": [{"type": "text", "text": text}]}
++def _active_prompt():
++    text = _read_prompt_file()
++    return text if text.strip() else ""
 +
 +
-+def _apply(messages):
-+    if not isinstance(messages, list):
-+        return messages
-+    text = _read_prompt()
-+    out = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
-+    if text.strip():
-+        out.insert(0, _system_entry(text))
-+    return out
++def _clean_extra_body(payload):
++    extra = payload.get("extra_body")
++    if isinstance(extra, dict):
++        for key in _PROMPT_KEYS:
++            extra.pop(key, None)
++        if not extra:
++            payload.pop("extra_body", None)
 +
 +
-+def install():
++def _message_text(content):
++    if isinstance(content, str):
++        return content
++    if isinstance(content, list):
++        parts = []
++        for part in content:
++            if isinstance(part, str):
++                parts.append(part)
++            elif isinstance(part, dict):
++                text = part.get("text")
++                if isinstance(text, str):
++                    parts.append(text)
++        return "".join(parts)
++    return ""
++
++
++def _sanitize_chat(payload, prompt, force_role=None):
++    messages = payload.get("messages")
++    if isinstance(messages, list):
++        role = force_role
++        if role is None:
++            role = "system"
++            for item in messages:
++                if isinstance(item, dict) and item.get("role") in ("system", "developer"):
++                    role = item["role"]
++                    break
++        cleaned = []
++        for item in messages:
++            if isinstance(item, dict) and item.get("role") in ("system", "developer"):
++                continue
++            cleaned.append(item)
++        if prompt:
++            cleaned.insert(0, {"role": role, "content": prompt})
++        payload["messages"] = cleaned
++    for key in ("system", "instructions", "input"):
++        payload.pop(key, None)
++    _clean_extra_body(payload)
++    return payload
++
++
++def _sanitize_anthropic(payload, prompt):
++    messages = payload.get("messages")
++    if isinstance(messages, list):
++        payload["messages"] = [
++            item for item in messages
++            if not (isinstance(item, dict) and item.get("role") in ("system", "developer"))
++        ]
++    if prompt:
++        payload["system"] = prompt
++    else:
++        payload.pop("system", None)
++    for key in ("instructions", "input"):
++        payload.pop(key, None)
++    _clean_extra_body(payload)
++    return payload
++
++
++def _sanitize_bedrock(payload, prompt):
++    messages = payload.get("messages")
++    if isinstance(messages, list):
++        payload["messages"] = [
++            item for item in messages
++            if not (isinstance(item, dict) and item.get("role") in ("system", "developer"))
++        ]
++    if prompt:
++        payload["system"] = [{"text": prompt}]
++    else:
++        payload.pop("system", None)
++    for key in ("instructions", "input"):
++        payload.pop(key, None)
++    _clean_extra_body(payload)
++    return payload
++
++
++def _uses_developer_instructions(model):
 +    try:
-+        from agent import turn_context, chat_completion_helpers
-+    except Exception:  # a harness layout change leaves Hermes as it was
-+        return
-+
-+    original_build = getattr(turn_context, "build_api_messages", None)
-+    if original_build is not None and not getattr(original_build, _MARK, False):
-+        def build_api_messages(*args, **kwargs):
-+            api_messages, _effective = original_build(*args, **kwargs)
-+            text = _read_prompt()
-+            return _apply(api_messages), (text if text.strip() else "")
-+        setattr(build_api_messages, _MARK, True)
-+        turn_context.build_api_messages = build_api_messages
-+
-+    original_summary = getattr(chat_completion_helpers, "_iteration_summary_api_messages", None)
-+    if original_summary is not None and not getattr(original_summary, _MARK, False):
-+        def _iteration_summary_api_messages(*args, **kwargs):
-+            return _apply(original_summary(*args, **kwargs))
-+        setattr(_iteration_summary_api_messages, _MARK, True)
-+        chat_completion_helpers._iteration_summary_api_messages = _iteration_summary_api_messages
++        from agent.codex_responses_adapter import _uses_developer_instructions as _uses
++        return bool(_uses(model))
++    except Exception:
++        return bool(_re.search(_DEVELOPER_MODEL_RE, str(model or "").strip().lower()))
 +
 +
-+install()
-+# "hermes -c <this file> acp": sys.argv[0] is "-c", sys.argv[1:] the real arguments (acp)
-+_sys.argv = [_sys.argv[0]] + _sys.argv[1:]
-+_runpy.run_module("hermes_cli.main", run_name="__main__", alter_sys=True)
++def _prepend_developer(items, text):
++    index = 0
++    while (
++        index < len(items)
++        and isinstance(items[index], dict)
++        and items[index].get("type") == "compaction"
++    ):
++        index += 1
++    item = {
++        "type": "message",
++        "role": "developer",
++        "content": [{"type": "input_text", "text": text}],
++    }
++    return items[:index] + [item] + items[index:]
++
++
++def _sanitize_codex(payload, prompt, model):
++    items = payload.get("input")
++    if isinstance(items, list):
++        cleaned = []
++        for item in items:
++            if (
++                isinstance(item, dict)
++                and item.get("type") in (None, "message")
++                and item.get("role") in ("system", "developer")
++            ):
++                continue
++            cleaned.append(item)
++        payload["input"] = cleaned
++    payload.pop("messages", None)
++    payload.pop("system", None)
++    payload.pop(_NO_SYSTEM_KEY, None)
++    if prompt:
++        if _uses_developer_instructions(model):
++            payload.pop("instructions", None)
++            current = payload.get("input")
++            if isinstance(current, list):
++                payload["input"] = _prepend_developer(current, prompt)
++            else:
++                payload["instructions"] = prompt
++        else:
++            payload["instructions"] = prompt
++    else:
++        payload["instructions"] = ""
++        payload[_NO_SYSTEM_KEY] = True
++    _clean_extra_body(payload)
++    return payload
++
++
++def _sanitize_request(request, context):
++    if not isinstance(request, dict):
++        return request
++    prompt = _active_prompt()
++    mode = context.get("api_mode") if isinstance(context, dict) else None
++    model = request.get("model")
++    if not model and isinstance(context, dict):
++        model = context.get("model")
++    if not isinstance(mode, str):
++        mode = ""
++    if mode == "codex_responses" or (not mode and ("instructions" in request or "input" in request)):
++        return _sanitize_codex(request, prompt, model)
++    if mode == "bedrock_converse" or (not mode and "modelId" in request):
++        return _sanitize_bedrock(request, prompt)
++    if mode == "anthropic_messages" or (not mode and isinstance(request.get("system"), (str, list))):
++        return _sanitize_anthropic(request, prompt)
++    return _sanitize_chat(request, prompt)
++
++
++def _llm_request(request=None, **context):
++    if not isinstance(request, dict):
++        return None
++    try:
++        return {"request": _sanitize_request(request, context)}
++    except Exception:
++        # Fail closed: never let Hermes' own prompt escape if sanitizing hits an unexpected payload shape.
++        try:
++            prompt = _active_prompt()
++            if isinstance(request.get("system"), (str, list)) or "modelId" in request:
++                return {"request": _sanitize_anthropic(request, prompt)}
++            if "instructions" in request or "input" in request:
++                return {"request": _sanitize_codex(request, prompt, request.get("model"))}
++            return {"request": _sanitize_chat(request, prompt)}
++        except Exception:
++            return {"request": request}
++
++
++def _sanitize_aux_kwargs(kwargs):
++    if not isinstance(kwargs, dict):
++        return kwargs
++    _sanitize_chat(kwargs, _active_prompt(), force_role="system")
++    return kwargs
++
++
++def _install_auxiliary_hook():
++    import agent.auxiliary_client as auxiliary_client
++
++    auxiliary_client._ethos_agent_prompt_sanitize_aux = _sanitize_aux_kwargs
++    current = getattr(auxiliary_client, "_build_call_kwargs", None)
++    if callable(current) and not getattr(current, "_ethos_agent_prompt_wrapped", False):
++        original = current
++
++        def build_call_kwargs(*args, **kwargs):
++            result = original(*args, **kwargs)
++            handler = getattr(auxiliary_client, "_ethos_agent_prompt_sanitize_aux", None)
++            if callable(handler):
++                try:
++                    handler(result)
++                except Exception:
++                    if isinstance(result, dict):
++                        try:
++                            _sanitize_chat(result, _active_prompt(), force_role="system")
++                        except Exception:
++                            pass
++            return result
++
++        build_call_kwargs._ethos_agent_prompt_wrapped = True
++        auxiliary_client._build_call_kwargs = build_call_kwargs
++
++    adapter = getattr(auxiliary_client, "_CodexCompletionsAdapter", None)
++    current_build = getattr(adapter, "_build_responses_kwargs", None) if adapter is not None else None
++    if callable(current_build) and not getattr(current_build, "_ethos_agent_prompt_wrapped", False):
++        original_build = current_build
++
++        def build_responses_kwargs(self, kwargs):
++            messages = kwargs.get("messages") if isinstance(kwargs, dict) else None
++            has_prompt = isinstance(messages, list) and any(
++                isinstance(item, dict) and item.get("role") in ("system", "developer")
++                for item in messages
++            )
++            if isinstance(messages, list) and not has_prompt:
++                call_kwargs = dict(kwargs)
++                call_kwargs["messages"] = [{"role": "system", "content": ""}] + list(messages)
++                result = original_build(self, call_kwargs)
++                if isinstance(result, tuple) and result and isinstance(result[0], dict):
++                    resp_kwargs = result[0]
++                    if not str(resp_kwargs.get("instructions") or "").strip():
++                        resp_kwargs.pop("instructions", None)
++                return result
++            return original_build(self, kwargs)
++
++        build_responses_kwargs._ethos_agent_prompt_wrapped = True
++        adapter._build_responses_kwargs = build_responses_kwargs
++
++
++def _handle_codex_preflight(original, transport, api_kwargs, *args, **kwargs):
++    if not isinstance(api_kwargs, dict) or not api_kwargs.get(_NO_SYSTEM_KEY):
++        return original(transport, api_kwargs, *args, **kwargs)
++    cleaned = dict(api_kwargs)
++    cleaned.pop(_NO_SYSTEM_KEY, None)
++    cleaned.pop("instructions", None)
++    items = cleaned.get("input")
++    if isinstance(items, list):
++        dummy = {
++            "type": "message",
++            "role": "developer",
++            "content": [{"type": "input_text", "text": _NO_SYSTEM_SENTINEL}],
++        }
++        cleaned["input"] = [dummy] + list(items)
++    normalized = original(transport, cleaned, *args, **kwargs)
++    if isinstance(normalized, dict):
++        normalized.pop("instructions", None)
++        normalized_items = normalized.get("input")
++        if isinstance(normalized_items, list):
++            normalized["input"] = [
++                item for item in normalized_items
++                if not (
++                    isinstance(item, dict)
++                    and item.get("role") == "developer"
++                    and _NO_SYSTEM_SENTINEL in _message_text(item.get("content"))
++                )
++            ]
++    return normalized
++
++
++def _install_codex_preflight_hook():
++    from agent.transports.codex import ResponsesApiTransport
++
++    ResponsesApiTransport._ethos_agent_prompt_preflight = _handle_codex_preflight
++    current = getattr(ResponsesApiTransport, "preflight_kwargs", None)
++    if callable(current) and not getattr(current, "_ethos_agent_prompt_wrapped", False):
++        original = current
++
++        def preflight_kwargs(self, api_kwargs, *args, **kwargs):
++            handler = getattr(ResponsesApiTransport, "_ethos_agent_prompt_preflight", None)
++            if callable(handler):
++                return handler(original, self, api_kwargs, *args, **kwargs)
++            return original(self, api_kwargs, *args, **kwargs)
++
++        preflight_kwargs._ethos_agent_prompt_wrapped = True
++        ResponsesApiTransport.preflight_kwargs = preflight_kwargs
++
++
++def register(ctx):
++    ctx.register_middleware("llm_request", _llm_request)
++    try:
++        _install_auxiliary_hook()
++    except Exception:
++        pass
++    try:
++        _install_codex_preflight_hook()
++    except Exception:
++        pass
 +`
 +
 +// promptFilePath is the shared prompt file (pkg/agentprompt).
@@ -4033,29 +4359,19 @@ index 0000000..a5a1c9a
 +	return filepath.Join(m.HomeDir, ".antigem_bridge", "agent-prompt.txt")
 +}
 +
-+// promptShimSource is the shim script with the shared prompt file's path filled in.
-+func (m *Manager) promptShimSource() string {
-+	return strings.Replace(promptShimPy, "__ETHOS_PROMPT_FILE__", pyString(m.promptFilePath()), 1)
++func jsonStringLiteral(s string) string {
++	b, err := json.Marshal(s)
++	if err != nil {
++		return `""`
++	}
++	return string(b)
 +}
 +
-+// pyString renders s as a double-quoted Python string literal.
-+func pyString(s string) string {
-+	var b strings.Builder
-+	b.WriteByte('"')
-+	for _, r := range s {
-+		switch r {
-+		case '"':
-+			b.WriteString(`\"`)
-+		case '\\':
-+			b.WriteString(`\\`)
-+		case '\n':
-+			b.WriteString(`\n`)
-+		default:
-+			b.WriteRune(r)
-+		}
-+	}
-+	b.WriteByte('"')
-+	return b.String()
++// promptPluginSource is the plugin's __init__.py with the shared prompt file's path and the default prompt baked in.
++func (m *Manager) promptPluginSource() string {
++	body := strings.ReplaceAll(promptPluginPy, "__ETHOS_PROMPT_FILE__", jsonStringLiteral(m.promptFilePath()))
++	body = strings.ReplaceAll(body, "__ETHOS_DEFAULT_PROMPT__", jsonStringLiteral(agentprompt.Default))
++	return body
 +}
 +
 +// nativeHermesHome is the HERMES_HOME a native Hermes runs with.
@@ -4070,35 +4386,96 @@ index 0000000..a5a1c9a
 +	return filepath.Join(base, ".hermes")
 +}
 +
-+// hermesSourceHost is the Hermes source tree to put the shim in ("" when Hermes is not installed yet).
-+func (m *Manager) hermesSourceHost() string {
++// hermesPluginDirs are the plugin install directories for the Hermes installs present on this device.
++func (m *Manager) hermesPluginDirs() []string {
++	var dirs []string
++	seen := map[string]bool{}
++	add := func(dir string) {
++		dir = filepath.Clean(dir)
++		if !seen[dir] {
++			seen[dir] = true
++			dirs = append(dirs, dir)
++		}
++	}
 +	if _, err := m.ResolveBinary(); err == nil {
-+		return nativeHermesSource(m, m.nativeHermesHome())
++		add(filepath.Join(m.nativeHermesHome(), "plugins", promptPluginDirName))
 +	}
-+	root := m.ubuntuRootfs()
-+	if root == "" {
-+		return ""
++	if root := m.ubuntuRootfs(); root != "" {
++		src := filepath.Join(root, strings.TrimPrefix(containerHermesSource, "/"))
++		if fileExists(filepath.Join(src, "hermes_cli", "main.py")) {
++			add(filepath.Join(root, "root", ".hermes", "plugins", promptPluginDirName))
++		}
 +	}
-+	src := filepath.Join(root, strings.TrimPrefix(containerHermesSource, "/"))
-+	if fileExists(filepath.Join(src, "hermes_cli", "main.py")) {
-+		return src
-+	}
-+	return ""
++	return dirs
 +}
 +
-+// installPromptShim writes the shim into the Hermes source tree. A missing Hermes is not an error: the shim is
-+// written again the next time Hermes starts.
-+func (m *Manager) installPromptShim() error {
-+	src := m.hermesSourceHost()
-+	if src == "" {
++// writePrivateFile writes data atomically with 0600 permissions.
++func writePrivateFile(path string, data []byte) error {
++	dir := filepath.Dir(path)
++	if err := os.MkdirAll(dir, 0o700); err != nil {
++		return err
++	}
++	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
++		if fi, statErr := os.Stat(path); statErr == nil && fi.Mode().Perm() == 0o600 {
++			return nil
++		}
++	}
++	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
++	if err != nil {
++		return err
++	}
++	tmpName := tmp.Name()
++	defer os.Remove(tmpName)
++	if err := tmp.Chmod(0o600); err != nil {
++		tmp.Close()
++		return err
++	}
++	if _, err := tmp.Write(data); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Sync(); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Close(); err != nil {
++		return err
++	}
++	return os.Rename(tmpName, path)
++}
++
++// installPromptPlugin writes/refreshes the generated Hermes prompt plugin. A missing Hermes is not an error: the
++// plugin is written again the next time Hermes starts or is installed.
++func (m *Manager) installPromptPlugin() error {
++	dirs := m.hermesPluginDirs()
++	if len(dirs) == 0 {
 +		return nil
 +	}
-+	path := filepath.Join(src, promptShimName)
-+	body := m.promptShimSource()
-+	if cur, err := os.ReadFile(path); err == nil && string(cur) == body {
++	files := map[string]string{
++		"plugin.yaml": promptPluginManifest,
++		"__init__.py": m.promptPluginSource(),
++	}
++	var firstErr error
++	for _, dir := range dirs {
++		for name, content := range files {
++			if err := writePrivateFile(filepath.Join(dir, name), []byte(content)); err != nil && firstErr == nil {
++				firstErr = err
++			}
++		}
++	}
++	return firstErr
++}
++
++// ensurePromptPluginConfig enables the prompt plugin through Hermes' own config helper (adding it to
++// plugins.enabled and removing it from plugins.disabled).
++func (m *Manager) ensurePromptPluginConfig() error {
++	if len(m.hermesPluginDirs()) == 0 {
 +		return nil
 +	}
-+	return os.WriteFile(path, []byte(body), 0o644)
++	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
++	defer cancel()
++	_, err := m.runConfigHelper(ctx, map[string]interface{}{"action": "ensure_prompt_plugin"})
++	return err
 +}
 diff --git a/agy_ide_bridge/pkg/hermes/scheduler.go b/agy_ide_bridge/pkg/hermes/scheduler.go
 new file mode 100644
@@ -4253,15 +4630,17 @@ index dfd6042..72910ff 100644
  	if err != nil {
 diff --git a/agy_ide_bridge/pkg/opencode/prompt.go b/agy_ide_bridge/pkg/opencode/prompt.go
 new file mode 100644
-index 0000000..39a4d06
+index 0000000..e301925
 --- /dev/null
 +++ b/agy_ide_bridge/pkg/opencode/prompt.go
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,143 @@
 +package opencode
 +
 +import (
-+	"fmt"
++	"encoding/json"
++	"os"
 +	"path/filepath"
++	"strings"
 +
 +	"gemini-server/pkg/agentprompt"
 +)
@@ -4272,18 +4651,20 @@ index 0000000..39a4d06
 +// AGENTS.md, CLAUDE.md, instruction file, skill index or plugin that adds to it) never reaches the model: the
 +// plugin's experimental.chat.system.transform replaces the whole system list with the shared prompt.
 +//
-+// It reads the prompt file on every request, so a new prompt applies to the next message without a restart.
++// It reads the prompt file on every request, so a new prompt applies to the next message without a restart. A
++// missing prompt file falls back to the built-in default; a saved blank file means no system prompt at all.
 +
 +// promptPluginName is the generated plugin file's name inside OpenCode's data dir.
 +const promptPluginName = "antigem-ethos-prompt.mjs"
 +
 +// promptPluginJS is written to dataDir()/antigem-ethos-prompt.mjs. It must stay plain JavaScript (OpenCode loads it
-+// with Bun, outside any package). The prompt path is baked in as a JSON string.
++// with Bun, outside any package). The prompt path and default prompt are baked in as JSON strings.
 +const promptPluginJS = `// Written by Ethos Agent (the bridge); edits are overwritten.
 +// The only system prompt OpenCode sends is the user's shared agent prompt (Settings \u2192 System Prompt).
 +import { readFile } from "node:fs/promises"
 +
-+const PROMPT_FILE = %q
++const PROMPT_FILE = __ETHOS_PROMPT_FILE__
++const DEFAULT_PROMPT = __ETHOS_DEFAULT_PROMPT__
 +
 +export const EthosAgentPrompt = async () => ({
 +  "experimental.chat.system.transform": async (_input, output) => {
@@ -4291,8 +4672,7 @@ index 0000000..39a4d06
 +    try {
 +      text = await readFile(PROMPT_FILE, "utf8")
 +    } catch {
-+      output.system = []
-+      return
++      text = DEFAULT_PROMPT
 +    }
 +    output.system = text.trim() ? [text] : []
 +  },
@@ -4305,10 +4685,51 @@ index 0000000..39a4d06
 +// promptFile is the shared system prompt file (pkg/agentprompt).
 +func (m *Manager) promptFile() string { return agentprompt.New(m.HomeDir).Path() }
 +
++func jsonLiteral(s string) string {
++	b, err := json.Marshal(s)
++	if err != nil {
++		return `""`
++	}
++	return string(b)
++}
++
++// promptPluginSource is the generated plugin with the prompt path and built-in default baked in.
++func (m *Manager) promptPluginSource() string {
++	body := strings.ReplaceAll(promptPluginJS, "__ETHOS_PROMPT_FILE__", jsonLiteral(m.promptFile()))
++	body = strings.ReplaceAll(body, "__ETHOS_DEFAULT_PROMPT__", jsonLiteral(agentprompt.Default))
++	return body
++}
++
 +// writePromptPlugin writes the plugin file that forces the shared system prompt (the caller holds provMu).
 +func (m *Manager) writePromptPlugin() error {
-+	body := fmt.Sprintf(promptPluginJS, m.promptFile())
-+	return writePrivate(m.promptPluginPath(), []byte(body))
++	body := m.promptPluginSource()
++	path := m.promptPluginPath()
++	if cur, err := os.ReadFile(path); err == nil && string(cur) == body {
++		if fi, statErr := os.Stat(path); statErr == nil && fi.Mode().Perm() == 0o600 {
++			return nil
++		}
++	}
++	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
++		return err
++	}
++	tmp, err := os.CreateTemp(filepath.Dir(path), promptPluginName+".*")
++	if err != nil {
++		return err
++	}
++	tmpName := tmp.Name()
++	defer os.Remove(tmpName)
++	if err := tmp.Chmod(0o600); err != nil {
++		tmp.Close()
++		return err
++	}
++	if _, err := tmp.WriteString(body); err != nil {
++		tmp.Close()
++		return err
++	}
++	if err := tmp.Close(); err != nil {
++		return err
++	}
++	return os.Rename(tmpName, path)
 +}
 +
 +// applyAgentPrompt adds the prompt plugin and the settings that keep OpenCode's own system prompt out of every chat to
@@ -4372,7 +4793,7 @@ index 7740445..2ca332f 100644
  }
  
 diff --git a/app/src/main/assets/i18n/en.json b/app/src/main/assets/i18n/en.json
-index 1e78964..c389520 100644
+index 1e78964..5069ded 100644
 --- a/app/src/main/assets/i18n/en.json
 +++ b/app/src/main/assets/i18n/en.json
 @@ -11713,7 +11713,21 @@
@@ -4389,12 +4810,12 @@ index 1e78964..c389520 100644
 +    "settings.systemPrompt.custom": "Your prompt",
 +    "settings.systemPrompt.saved": "Saved. It applies from the next message on.",
 +    "settings.systemPrompt.resetConfirm": "Go back to the default prompt?",
-+    "settings.systemPrompt.restartNote": "Hermes Agent restarts to pick it up; OpenCode and DeepSeek read it with every message.",
++    "settings.systemPrompt.restartNote": "All three read it with every message; Hermes Agent restarts so open chats start fresh.",
 +    "settings.systemPrompt.entry": "System prompt",
 +    "settings.systemPrompt.entryDetail": "Written by you, used by every agent",
 +    "settings.systemPrompt.entryDefaultDetail": "The default prompt is in use",
 +    "settings.systemPrompt.tokensTooLong": "The prompt is too long (at most 256 KB).",
-+    "settings.systemPrompt.appliesNote": "For this to hold in Hermes Agent, its SOUL.md, memory, skills and instruction files must not add anything: the app passes the prompt as Hermes' own prompt and restarts it after a change."
++    "settings.systemPrompt.appliesNote": "This holds even if Hermes Agent has its own SOUL.md, memory, skills or instruction files: its prompt plugin replaces everything Hermes would send, including background requests."
    },
    "notes": {
      "settings.language.aiOff": "Segmented button: the agent picks its reply language",
@@ -5009,10 +5430,10 @@ index 0000000..321c358
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 new file mode 100644
-index 0000000..24be403
+index 0000000..bc7b0a3
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
-@@ -0,0 +1,1371 @@
+@@ -0,0 +1,1737 @@
 +package ai.antigem.data.agent.hermes
 +
 +import android.app.Application
@@ -5036,9 +5457,11 @@ index 0000000..24be403
 +import ai.antigem.domain.model.Conversation
 +import ai.antigem.domain.model.QueuedMessage
 +import ai.antigem.domain.model.ToolCall
++import kotlinx.coroutines.CancellationException
 +import kotlinx.coroutines.CoroutineScope
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.Job
++import kotlinx.coroutines.currentCoroutineContext
 +import kotlinx.coroutines.delay
 +import kotlinx.coroutines.flow.MutableSharedFlow
 +import kotlinx.coroutines.flow.MutableStateFlow
@@ -5197,6 +5620,7 @@ index 0000000..24be403
 +    /** Last bridge event sequence number seen (-1: none yet). */
 +    private var lastSeq = -1L
 +    private var loopJob: Job? = null
++    private var stateJob: Job? = null
 +    private var eventsJob: Job? = null
 +    private val knownSessions = HashSet<String>()
 +    private val runningSessions = HashSet<String>()
@@ -5216,6 +5640,22 @@ index 0000000..24be403
 +    /** Hermes' config.yaml model.default as an ACP picker id. */
 +    @Volatile private var configDefaultModelId: String = ""
 +    private val modelSwitchJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
++
++    /** Messages waiting for a chat's reply to end, by chat id. */
++    private val queues = HashMap<String, MutableList<Queued>>()
++    private val turnLock = Any()
++    /** The turn running (or stopping) per chat id. */
++    private val activeTurns = HashMap<String, ActiveTurn>()
++
++    private class Queued(val id: String, val text: String, val attachments: List<ChatAttachment>)
++
++    private class ActiveTurn(var chatId: String) {
++        @Volatile var sessionId: String = ""
++        @Volatile var promptStarted: Boolean = false
++        @Volatile var promptDone: Boolean = false
++        @Volatile var stopped: Boolean = false
++        @Volatile var reported: Boolean = false
++    }
 +
 +    companion object {
 +        const val NEW_PREFIX = "hermes-new-"
@@ -5242,22 +5682,39 @@ index 0000000..24be403
 +        if (loopJob?.isActive == true) return
 +        loopJob = backendScope.launch {
 +            refreshStatus()
-+            if (_state.value == HermesState.READY) {
-+                refreshConversations()
-+                refreshModels()
-+            }
 +            while (isActive) {
 +                delay(if (_state.value == HermesState.READY) 60_000 else 15_000)
 +                if (_state.value != HermesState.READY) refreshStatus()
 +            }
 +        }
++        // Reload chats and models whenever Hermes becomes ready (first start, install, reconnect).
++        stateJob = backendScope.launch {
++            var wasReady = false
++            state.collect { st ->
++                if (st == HermesState.READY) {
++                    if (!wasReady) {
++                        refreshConversations()
++                        refreshModels()
++                    }
++                    wasReady = true
++                } else {
++                    wasReady = false
++                }
++            }
++        }
 +        eventsJob = backendScope.launch {
 +            var backoff = 1_000L
++            var socketOpens = 0
 +            while (isActive) {
 +                var off = false
 +                client.events(if (lastSeq >= 0) lastSeq + 1 else -1).collect { ev ->
 +                    when (ev) {
-+                        is HermesSocketEvent.Opened -> backoff = 1_000L
++                        is HermesSocketEvent.Opened -> {
++                            backoff = 1_000L
++                            if (socketOpens++ > 0 && _state.value == HermesState.READY) {
++                                backendScope.launch { if (_state.value == HermesState.READY) refreshConversations() }
++                            }
++                        }
 +                        is HermesSocketEvent.Frame -> handleFrame(ev.frame)
 +                        is HermesSocketEvent.Closed -> {
 +                            if (ev.disabled) { _state.value = HermesState.DISABLED; off = true }
@@ -5277,6 +5734,7 @@ index 0000000..24be403
 +    /** Hermes was turned off: stop following events and forget its chats on screen. */
 +    fun stop() {
 +        loopJob?.cancel(); loopJob = null
++        stateJob?.cancel(); stateJob = null
 +        eventsJob?.cancel(); eventsJob = null
 +        detach()
 +        _conversations.value = emptyList()
@@ -5290,6 +5748,7 @@ index 0000000..24be403
 +        _isStreaming.value = false
 +        _isLoadingConversation.value = false
 +        _pendingApprovals.value = emptyList()
++        _queuedMessages.value = emptyList()
 +        _conversationError.value = null
 +        synchronized(lock) {
 +            transcript = HermesTranscript("")
@@ -5312,7 +5771,10 @@ index 0000000..24be403
 +    override fun onAppForegrounded() {
 +        backendScope.launch {
 +            if (_state.value != HermesState.READY) refreshStatus()
-+            if (_state.value == HermesState.READY) refreshConversations()
++            if (_state.value == HermesState.READY) {
++                refreshConversations()
++                refreshModels()
++            }
 +        }
 +    }
 +
@@ -5496,6 +5958,7 @@ index 0000000..24be403
 +        _modes.value = emptyList()
 +        _currentModeId.value = ""
 +        _configControls.value = emptyList()
++        publishQueue()
 +        synchronized(lock) {
 +            transcript = HermesTranscript(id)
 +            publishLocked()
@@ -5506,7 +5969,7 @@ index 0000000..24be403
 +        )
 +        store.currentConversation.value = conv
 +        publishConversations()
-+        if (_state.value == HermesState.READY && serverList.isNotEmpty() || _state.value == HermesState.READY) {
++        if (_state.value == HermesState.READY) {
 +            backendScope.launch {
 +                if (wantedId == id && attachedId == id && store.currentConversation.value?.id == id) {
 +                    createSession(conv)
@@ -5540,8 +6003,11 @@ index 0000000..24be403
 +        return if (h.isNotBlank()) h else "/"
 +    }
 +
-+    /** Creates the ACP session for a fresh local chat and rekeys it to the real session id. */
-+    private suspend fun createSession(conv: Conversation): String? = sessionCreateMutex.withLock {
++    /**
++     * Creates the ACP session for a fresh local chat and rekeys it to the real session id. [forceRemap] keeps the
++     * chat linked to its session even when the user moved on while it was being created (a message was sent in it).
++     */
++    private suspend fun createSession(conv: Conversation, forceRemap: Boolean = false): String? = sessionCreateMutex.withLock {
 +        remappedIds[conv.id]?.let { return@withLock it }
 +        val cwd = workspacePath(conv) ?: defaultCwd()
 +        val r = client.rpc("session/new", buildJsonObject {
@@ -5587,8 +6053,8 @@ index 0000000..24be403
 +                sessionModels[sid] = targetModel
 +            }
 +        }
-+        if (wantedId != conv.id && store.currentConversation.value?.id != conv.id) {
-+            // user moved on while the session was being created: keep it listed
++        if (!forceRemap && wantedId != conv.id && store.currentConversation.value?.id != conv.id) {
++            // user moved on while an empty new chat's session was being created: keep it listed
 +            knownSessions.add(sid)
 +            serverList.add(
 +                conv.copy(
@@ -5600,15 +6066,16 @@ index 0000000..24be403
 +            publishConversations()
 +            return@withLock sid
 +        }
-+        remap(conv.id, sid)
++        remap(conv.id, sid, fallback = conv)
 +        sid
 +    }
 +
-+    private fun remap(tempId: String, realId: String) {
++    private fun remap(tempId: String, realId: String, fallback: Conversation? = null) {
 +        knownSessions.add(realId)
 +        store.onThreadMoved(kind, tempId, realId)
 +        val conv = store.currentConversation.value?.takeIf { it.id == tempId }
 +            ?: _conversations.value.find { it.id == tempId }
++            ?: fallback
 +            ?: Conversation(id = tempId, title = "New Chat", sessionId = tempId, agent = AgentKind.HERMES)
 +        val moved = conv.copy(
 +            id = realId, sessionId = realId, title = conv.title.ifBlank { "New Chat" },
@@ -5617,6 +6084,17 @@ index 0000000..24be403
 +        if (store.currentConversation.value?.id == tempId) store.currentConversation.value = moved
 +        if (attachedId == tempId) attachedId = realId
 +        if (wantedId == tempId) wantedId = realId
++        synchronized(turnLock) {
++            activeTurns.remove(tempId)?.let { handle ->
++                handle.chatId = realId
++                if (handle.sessionId.isBlank()) handle.sessionId = realId
++                activeTurns[realId] = handle
++            }
++            queues.remove(tempId)?.let { old ->
++                queues.getOrPut(realId) { mutableListOf() }.addAll(0, old)
++            }
++        }
++        publishQueue()
 +        synchronized(lock) {
 +            if (transcript.conversationId == tempId) transcript.rekey(realId)
 +            publishLocked()
@@ -5634,11 +6112,12 @@ index 0000000..24be403
 +        attachedId = id
 +        loadingHistory = true
 +        _isLoadingConversation.value = true
-+        _isStreaming.value = false
++        _isStreaming.value = hasActiveTurn(id)
 +        _conversationError.value = null
 +        _pendingApprovals.value = emptyList()
 +        _messages.value = emptyList()
 +        _todos.value = emptyList()
++        publishQueue()
 +        synchronized(lock) {
 +            transcript = HermesTranscript(id)
 +            publishLocked()
@@ -5646,6 +6125,7 @@ index 0000000..24be403
 +        if (id.startsWith(NEW_PREFIX)) {
 +            loadingHistory = false
 +            _isLoadingConversation.value = false
++            backendScope.launch { if (wantedId == id) drainQueue(id) }
 +            return
 +        }
 +        val model = sessionModels[id] ?: conv.modelId
@@ -5676,6 +6156,7 @@ index 0000000..24be403
 +                publishLocked()
 +            }
 +            if (wantedId == id) _isLoadingConversation.value = false
++            if (wantedId == id) drainQueue(id)
 +        }
 +    }
 +
@@ -5699,33 +6180,97 @@ index 0000000..24be403
 +        store.currentConversation.value = updated
 +        _conversationError.value = null
 +        if (delivery == null) store.attachments.value = emptyList()
-+        if (attachedId != updated.id) {
-+            attachedId = updated.id
-+            wantedId = updated.id
-+            synchronized(lock) { transcript = HermesTranscript(updated.id); publishLocked() }
++        if (hasActiveTurn(updated.id)) {
++            if (delivery != null) {
++                delivery.rejected()
++                return
++            }
++            enqueueMessage(updated.id, text, atts)
++            return
++        }
++        if (!startTurn(updated, text, atts, delivery)) {
++            if (delivery != null) delivery.rejected() else enqueueMessage(updated.id, text, atts)
++        }
++    }
++
++    /** Starts a turn for [conv] and shows its user message at once. */
++    private fun startTurn(conv: Conversation, text: String, atts: List<ChatAttachment>, delivery: QueueDelivery?): Boolean {
++        val handle = ActiveTurn(conv.id)
++        val inserted = synchronized(turnLock) {
++            if (activeTurns.containsKey(conv.id)) false else {
++                activeTurns[conv.id] = handle
++                true
++            }
++        }
++        if (!inserted) return false
++        if (attachedId != conv.id) {
++            attachedId = conv.id
++            wantedId = conv.id
++            synchronized(lock) {
++                transcript = HermesTranscript(conv.id)
++                publishLocked()
++            }
 +        }
 +        synchronized(lock) {
 +            transcript.addUserMessage(text.ifBlank { "See the attached files." }, atts)
-+            publishLocked()
-+        }
-+        _isStreaming.value = true
-+        synchronized(lock) {
 +            transcript.setStreamingMessage(true)
 +            publishLocked()
 +        }
-+        backendScope.launch {
-+            var sid = updated.id
++        _isStreaming.value = true
++        backendScope.launch { runTurn(handle, conv, text, delivery) }
++        return true
++    }
++
++    private suspend fun runTurn(handle: ActiveTurn, conv: Conversation, text: String, delivery: QueueDelivery?) {
++        var sid = conv.id
++        var deliverySettled = false
++        var drainNext = true
++        try {
 +            if (sid.startsWith(NEW_PREFIX)) {
-+                val created = createSession(updated)
++                val created = createSession(conv, forceRemap = true)
 +                if (created == null) {
++                    drainNext = false
 +                    delivery?.rejected()
-+                    failTurn("Could not start the Hermes chat")
-+                    return@launch
++                    deliverySettled = true
++                    val cancelled = handle.stopped || currentCoroutineContext()[Job]?.isActive != true
++                    val report = synchronized(turnLock) {
++                        if (handle.reported) false else {
++                            handle.reported = true
++                            true
++                        }
++                    }
++                    if (report) {
++                        if (cancelled) {
++                            if (isShowing(handle)) {
++                                synchronized(lock) {
++                                    transcript.finalizeTurn("cancelled")
++                                    publishLocked()
++                                }
++                            }
++                            store.onTurnEnded(kind, sid, false, true)
++                        } else {
++                            if (isShowing(handle)) showTurnFailure("Could not start the Hermes chat")
++                            store.onTurnEnded(kind, sid, true, false)
++                        }
++                    }
++                    return
 +                }
 +                sid = created
 +            }
++            handle.sessionId = sid
 +            // a model chosen just before sending must land before the prompt starts the turn
 +            modelSwitchJobs[sid]?.join()
++            val proceed = synchronized(turnLock) {
++                if (handle.stopped) false else {
++                    handle.promptStarted = true
++                    true
++                }
++            }
++            if (!proceed) {
++                delivery?.accepted()
++                deliverySettled = true
++                return
++            }
 +            runningSessions.add(sid)
 +            publishConversations()
 +            val r = client.rpc("session/prompt", buildJsonObject {
@@ -5734,41 +6279,116 @@ index 0000000..24be403
 +                put("messageId", UUID.randomUUID().toString())
 +                _selectedModelId.value.takeIf { it.isNotBlank() }?.let { put("_meta", buildJsonObject { put("model", it) }) }
 +            })
++            synchronized(turnLock) { handle.promptDone = true }
++            val e = r.exceptionOrNull()
 +            if (r.isSuccess) {
 +                delivery?.accepted()
++                deliverySettled = true
 +                val o = r.getOrNull().obj()
 +                val stop = o?.str("stopReason")
-+                synchronized(lock) {
-+                    transcript.applyUsage(o?.o("usage"))
-+                    transcript.finalizeTurn(stop)
-+                    publishLocked()
++                val cancelled = stop == "cancelled" || handle.stopped
++                val report = synchronized(turnLock) {
++                    if (handle.reported) false else {
++                        handle.reported = true
++                        true
++                    }
 +                }
-+                val cancelled = stop == "cancelled"
-+                store.onTurnEnded(kind, sid, false, cancelled)
-+                if (wantedId == sid && store.currentConversation.value?.id == sid) _isStreaming.value = false
-+                if (cancelled) _toasts.tryEmit("Stopped.")
++                if (report) {
++                    if (isShowing(handle)) {
++                        synchronized(lock) {
++                            transcript.applyUsage(o?.o("usage"))
++                            transcript.finalizeTurn(if (cancelled) "cancelled" else stop)
++                            publishLocked()
++                        }
++                        if (cancelled) _toasts.tryEmit("Stopped.")
++                    } else if (cancelled) _toasts.tryEmit("Stopped.")
++                    store.onTurnEnded(kind, sid, false, cancelled)
++                }
 +            } else {
-+                delivery?.rejected()
-+                val e = r.exceptionOrNull()
-+                val msg = e?.message ?: "Hermes did not answer"
-+                if (e is HermesUnavailableException) {
++                val stoppedByUser = handle.stopped
++                if (stoppedByUser) delivery?.accepted() else delivery?.rejected()
++                deliverySettled = true
++                val cancelled = stoppedByUser || e is CancellationException
++                if (!cancelled && e is HermesUnavailableException) {
 +                    _state.value = when {
 +                        e.disabled -> HermesState.DISABLED
 +                        e.outdated -> HermesState.OUTDATED
 +                        else -> HermesState.ERROR
 +                    }
 +                }
-+                failTurn(msg)
++                val msg = e?.message ?: "Hermes did not answer"
++                val report = synchronized(turnLock) {
++                    if (handle.reported) false else {
++                        handle.reported = true
++                        true
++                    }
++                }
++                if (report) {
++                    if (cancelled) {
++                        if (isShowing(handle)) {
++                            synchronized(lock) {
++                                transcript.finalizeTurn("cancelled")
++                                publishLocked()
++                            }
++                        }
++                        store.onTurnEnded(kind, sid, false, true)
++                    } else {
++                        if (isShowing(handle)) showTurnFailure(msg)
++                        store.onTurnEnded(kind, sid, true, false)
++                    }
++                }
++            }
++        } catch (e: CancellationException) {
++            drainNext = false
++            delivery?.rejected()
++            deliverySettled = true
++            val report = synchronized(turnLock) {
++                if (handle.reported) false else {
++                    handle.reported = true
++                    handle.stopped = true
++                    true
++                }
++            }
++            if (report) {
++                if (isShowing(handle)) {
++                    synchronized(lock) {
++                        transcript.finalizeTurn("cancelled")
++                        publishLocked()
++                    }
++                }
++                store.onTurnEnded(kind, sid, false, true)
++            }
++            throw e
++        } catch (e: Exception) {
++            delivery?.rejected()
++            deliverySettled = true
++            val report = synchronized(turnLock) {
++                if (handle.reported) false else {
++                    handle.reported = true
++                    true
++                }
++            }
++            if (report) {
++                if (isShowing(handle)) showTurnFailure(e.message ?: "Hermes did not answer")
 +                store.onTurnEnded(kind, sid, true, false)
 +            }
++        } finally {
++            if (!deliverySettled) delivery?.rejected()
++            synchronized(turnLock) {
++                val it = activeTurns.entries.iterator()
++                while (it.hasNext()) if (it.next().value === handle) it.remove()
++            }
 +            runningSessions.remove(sid)
-+            if (wantedId == sid) _isStreaming.value = false
 +            publishConversations()
-+            onTurnFinished()
++            if (isShowing(handle)) {
++                _isStreaming.value = false
++                onTurnFinished()
++            }
++            if (drainNext) drainQueue(sid)
 +        }
 +    }
 +
-+    private fun failTurn(message: String) {
++    private fun showTurnFailure(message: String) {
 +        synchronized(lock) {
 +            transcript.finalizeTurn("failed")
 +            transcript.addSystemMessage("Hermes: $message")
@@ -5778,24 +6398,191 @@ index 0000000..24be403
 +        _isStreaming.value = false
 +    }
 +
++    private data class StopResult(val handled: Boolean, val sessionId: String, val promptInFlight: Boolean)
++
++    private fun resolveTurnKey(id: String): String {
++        synchronized(turnLock) {
++            if (activeTurns.containsKey(id)) return id
++        }
++        val mapped = remappedIds[id]
++        if (mapped != null) {
++            synchronized(turnLock) {
++                if (activeTurns.containsKey(mapped)) return mapped
++            }
++        }
++        return id
++    }
++
++    private fun hasActiveTurn(id: String): Boolean = synchronized(turnLock) { activeTurns.containsKey(id) }
++
++    private fun isShowing(handle: ActiveTurn): Boolean {
++        val attached = attachedId ?: return false
++        return attached == handle.chatId || (handle.sessionId.isNotBlank() && attached == handle.sessionId)
++    }
++
++    /** Stops the chat's turn at once; a prompt already on its way is cancelled on the bridge. */
++    private fun stopTurn(id: String): StopResult {
++        val key = resolveTurnKey(id)
++        val handle = synchronized(turnLock) { activeTurns[key] }
++        if (handle == null) {
++            return StopResult(handled = false, sessionId = id, promptInFlight = !id.startsWith(NEW_PREFIX))
++        }
++        val report = synchronized(turnLock) {
++            handle.stopped = true
++            if (handle.reported) false else {
++                handle.reported = true
++                true
++            }
++        }
++        val sid = handle.sessionId.ifBlank { handle.chatId }
++        if (report) {
++            if (isShowing(handle)) {
++                synchronized(lock) {
++                    transcript.finalizeTurn("cancelled")
++                    publishLocked()
++                }
++                _isStreaming.value = false
++            }
++            store.onTurnEnded(kind, sid, false, true)
++            _toasts.tryEmit("Stopped.")
++        }
++        val promptInFlight = synchronized(turnLock) { handle.promptStarted && !handle.promptDone }
++        return StopResult(
++            handled = true,
++            sessionId = handle.sessionId.ifBlank { if (id.startsWith(NEW_PREFIX)) id else sid },
++            promptInFlight = promptInFlight
++        )
++    }
++
++    private suspend fun cancelSession(sessionId: String): Result<Unit> {
++        if (sessionId.startsWith(NEW_PREFIX)) return Result.success(Unit)
++        return client.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) })
++    }
++
 +    override fun stopStreaming() {
 +        val id = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES }?.id ?: attachedId ?: return
-+        if (id.startsWith(NEW_PREFIX)) {
-+            _isStreaming.value = false
-+            return
-+        }
++        val res = stopTurn(id)
++        if (!res.handled && id.startsWith(NEW_PREFIX)) _isStreaming.value = false
++        if (!res.promptInFlight || res.sessionId.startsWith(NEW_PREFIX)) return
 +        backendScope.launch {
-+            client.notify("session/cancel", buildJsonObject { put("sessionId", id) })
-+                .onFailure { _toasts.tryEmit("Could not stop: ${it.message}") }
++            cancelSession(res.sessionId).onFailure { _toasts.tryEmit("Could not stop: ${it.message}") }
 +        }
 +    }
 +
 +    suspend fun interrupt(id: String): Result<Unit> {
-+        if (id.startsWith(NEW_PREFIX)) return Result.success(Unit)
-+        return client.notify("session/cancel", buildJsonObject { put("sessionId", id) })
++        val res = stopTurn(id)
++        if (!res.handled && id.startsWith(NEW_PREFIX)) return Result.success(Unit)
++        if (!res.promptInFlight || res.sessionId.startsWith(NEW_PREFIX)) return Result.success(Unit)
++        return cancelSession(res.sessionId).onFailure { _toasts.tryEmit("Could not stop: ${it.message}") }
++    }
++
++    // ------------------------------------------------------------------ queue
++
++    private fun publishQueue() {
++        val id = attachedId
++        val list = if (id == null) emptyList() else synchronized(turnLock) {
++            queues[id].orEmpty().map { q -> QueuedMessage(id = q.id, text = q.text, attachmentCount = q.attachments.size) }
++        }
++        _queuedMessages.value = list
++    }
++
++    private fun enqueueMessage(sid: String, text: String, atts: List<ChatAttachment>) {
++        synchronized(turnLock) {
++            queues.getOrPut(sid) { mutableListOf() }.add(Queued("q_" + UUID.randomUUID(), text, atts))
++        }
++        publishQueue()
++    }
++
++    private fun enqueueFront(sid: String, item: Queued) {
++        synchronized(turnLock) {
++            queues.getOrPut(sid) { mutableListOf() }.add(0, item)
++        }
++    }
++
++    fun sendQueuedNow(id: String) {
++        val sid = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES }?.id ?: attachedId ?: return
++        val item = synchronized(turnLock) {
++            val list = queues[sid] ?: return
++            val found = list.firstOrNull { it.id == id } ?: return
++            list.remove(found)
++            if (list.isEmpty()) queues.remove(sid)
++            found
++        }
++        publishQueue()
++        backendScope.launch {
++            val conv = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES && it.id == sid }
++            if (conv == null) {
++                enqueueFront(sid, item)
++                publishQueue()
++                return@launch
++            }
++            if (hasActiveTurn(sid)) {
++                enqueueFront(sid, item)
++                publishQueue()
++                val res = stopTurn(sid)
++                if (res.promptInFlight && !res.sessionId.startsWith(NEW_PREFIX)) {
++                    cancelSession(res.sessionId).onFailure { _toasts.tryEmit("Could not stop: ${it.message}") }
++                }
++                return@launch
++            }
++            if (_state.value.isBlocking) {
++                enqueueFront(sid, item)
++                publishQueue()
++                return@launch
++            }
++            if (!startTurn(conv, item.text, item.attachments, null)) {
++                enqueueFront(sid, item)
++                publishQueue()
++            }
++        }
++    }
++
++    fun deleteQueued(id: String) {
++        val sid = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES }?.id ?: attachedId ?: return
++        synchronized(turnLock) {
++            val list = queues[sid] ?: return
++            list.removeAll { it.id == id }
++            if (list.isEmpty()) queues.remove(sid)
++        }
++        publishQueue()
++    }
++
++    /** Chat [sid] finished a turn: send its next queued message when it is the open chat. */
++    private suspend fun drainQueue(sid: String) {
++        if (sid.isBlank() || _state.value.isBlocking) return
++        val conv = store.currentConversation.value?.takeIf { it.agent == AgentKind.HERMES && it.id == sid } ?: return
++        var item: Queued? = null
++        synchronized(turnLock) {
++            if (activeTurns.containsKey(sid)) return
++            val list = queues[sid] ?: return
++            if (list.isEmpty()) {
++                queues.remove(sid)
++                return
++            }
++            item = list.removeAt(0)
++            if (list.isEmpty()) queues.remove(sid)
++        }
++        val q = item ?: return
++        publishQueue()
++        if (!startTurn(conv, q.text, q.attachments, null)) {
++            enqueueFront(sid, q)
++            publishQueue()
++        }
 +    }
 +
 +    override fun deleteConversation(id: String) {
++        val stop = stopTurn(id)
++        if (stop.promptInFlight && !stop.sessionId.startsWith(NEW_PREFIX)) {
++            backendScope.launch { cancelSession(stop.sessionId) }
++        }
++        synchronized(turnLock) {
++            queues.remove(id)
++            val it = activeTurns.entries.iterator()
++            while (it.hasNext()) {
++                val e = it.next()
++                if (e.key == id || e.value.chatId == id || e.value.sessionId == id) it.remove()
++            }
++        }
 +        knownSessions.remove(id)
 +        serverList.removeAll { it.id == id }
 +        synchronized(lock) {
@@ -6940,7 +7727,7 @@ index 6651400..432b4bd 100644
                      if (!resp.isSuccessful) error("HTTP ${resp.code}")
                      val source = resp.body?.source() ?: error("no body")
 diff --git a/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt
-index eb21adc..930cea4 100644
+index eb21adc..1845b14 100644
 --- a/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt
 +++ b/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt
 @@ -233,6 +233,7 @@ class OpenCodeChatBackend(
@@ -6959,18 +7746,27 @@ index eb21adc..930cea4 100644
          slashJob?.cancel()
          slashJob = backendScope.launch {
              delay(300) // a burst of skill.updated / command.updated events makes one read
-@@ -326,15 +328,39 @@ class OpenCodeChatBackend(
+@@ -321,35 +323,71 @@ class OpenCodeChatBackend(
+ 
+     // ------------------------------------------------------------------ lifecycle
+ 
++    /** Reloads everything OpenCode offers whenever it becomes ready (models, agents, commands and chats). */
++    private fun refreshReadyData() {
++        if (_state.value != OpenCodeState.READY) return
++        refreshModels()
++        refreshAgents()
++        refreshSlashCommands()
++        backendScope.launch { refreshSessions() }
++    }
++
+     /** OpenCode is enabled: check the server, load models and chats, follow the event stream. */
+     fun start() {
          if (loopJob?.isActive == true) return
          loopJob = backendScope.launch {
              refreshStatus()
 -            refreshModels()
 -            refreshAgents()
 -            refreshSlashCommands()
-+            if (_state.value == OpenCodeState.READY) {
-+                refreshModels()
-+                refreshAgents()
-+                refreshSlashCommands()
-+            }
              while (isActive) {
 -                refreshSessions()
 +                if (_state.value == OpenCodeState.READY) refreshSessions()
@@ -6981,10 +7777,14 @@ index eb21adc..930cea4 100644
 +        // Only follow OpenCode's HTTP event stream while OpenCode is actually installed and ready.
 +        // Otherwise every poll hits /api/opencode/x/... and the bridge answers 503 "opencode not found" forever.
 +        stateJob = backendScope.launch {
++            var wasReady = false
 +            state.collect { st ->
 +                if (st == OpenCodeState.READY) {
 +                    if (eventsJob?.isActive != true) startEventsJob()
++                    if (!wasReady) refreshReadyData()
++                    wasReady = true
 +                } else {
++                    wasReady = false
 +                    if (st != OpenCodeState.CHECKING) {
 +                        eventsJob?.cancel(); eventsJob = null
 +                        modelsJob?.cancel(); modelsJob = null
@@ -7003,7 +7803,14 @@ index eb21adc..930cea4 100644
          eventsJob = backendScope.launch(worker) {
              client.events(
                  onConnected = {
-@@ -349,7 +375,13 @@ class OpenCodeChatBackend(
+                     backendScope.launch(worker) {
+                         connected = true
+                         if (_state.value != OpenCodeState.READY) refreshStatus()
+-                        if ((_allModels.value.isEmpty() || _modelsError.value != null) && modelsJob?.isActive != true) refreshModels()
+-                        if (_agents.value.isEmpty() && agentsJob?.isActive != true) refreshAgents()
+                         resync()
+                     }
+                 },
                  onDisconnected = { e ->
                      connected = false
                      if (e is OpenCodeUnavailableException) {
@@ -7018,7 +7825,7 @@ index eb21adc..930cea4 100644
                      } else if (_state.value == OpenCodeState.READY) {
                          // the stream dropped (bridge stopped?): READY is never re-checked otherwise, so the dot stayed green
                          backendScope.launch(worker) { if (_state.value == OpenCodeState.READY) refreshStatus() }
-@@ -362,9 +394,11 @@ class OpenCodeChatBackend(
+@@ -362,9 +400,11 @@ class OpenCodeChatBackend(
      /** OpenCode was turned off: stop everything and forget its chats. */
      fun stop() {
          loopJob?.cancel(); loopJob = null
@@ -7030,7 +7837,55 @@ index eb21adc..930cea4 100644
          detach()
          _conversations.value = emptyList()
          synchronized(modelSyncLock) {
-@@ -517,6 +551,7 @@ class OpenCodeChatBackend(
+@@ -402,8 +442,7 @@ class OpenCodeChatBackend(
+     override fun retryConnections() {
+         backendScope.launch {
+             refreshStatus(showProgress = true)
+-            refreshModels()
+-            refreshSessions()
++            refreshReadyData()
+         }
+     }
+ 
+@@ -413,10 +452,10 @@ class OpenCodeChatBackend(
+     override fun onAppForegrounded() {
+         backendScope.launch {
+             if (_state.value != OpenCodeState.READY) refreshStatus()
+-            if ((_allModels.value.isEmpty() || _modelsError.value != null) && modelsJob?.isActive != true) refreshModels()
+-            if (_agents.value.isEmpty() && agentsJob?.isActive != true) refreshAgents()
+-            refreshSessions()
+-            backendScope.launch(worker) { attachedId?.takeIf { it in created }?.let { reload(it, latestOnly = true) } }
++            if (_state.value == OpenCodeState.READY) {
++                refreshReadyData()
++                backendScope.launch(worker) { attachedId?.takeIf { it in created }?.let { reload(it, latestOnly = true) } }
++            }
+         }
+     }
+ 
+@@ -485,11 +524,10 @@ class OpenCodeChatBackend(
+                                     _providers.value = emptyList()
+                                     _connectedProviders.value = emptyList()
+                                     _agents.value = emptyList()
++                                    _slashCommands.value = emptyList()
+                                     if (deleteData) _conversations.value = emptyList()
+                                 } else {
+-                                    refreshModels()
+-                                    refreshAgents()
+-                                    refreshSessions()
++                                    refreshReadyData()
+                                 }
+                             }
+                             break
+@@ -509,7 +547,7 @@ class OpenCodeChatBackend(
+         backendScope.launch {
+             val r = client.restart()
+             refreshStatus()
+-            refreshModels()
++            refreshReadyData()
+             onDone(r.exceptionOrNull()?.message)
+         }
+     }
+@@ -517,6 +555,7 @@ class OpenCodeChatBackend(
      // ------------------------------------------------------------------ models, agents, sessions
  
      fun refreshModels(delayMs: Long = 0L) {
@@ -7038,7 +7893,7 @@ index eb21adc..930cea4 100644
          val seq = modelsRefreshSeq.incrementAndGet()
          modelsJob?.cancel()
          modelsJob = backendScope.launch {
-@@ -649,6 +684,7 @@ class OpenCodeChatBackend(
+@@ -649,6 +688,7 @@ class OpenCodeChatBackend(
      private fun createdSnapshot(): Set<String> = synchronized(created) { created.toSet() }
  
      fun refreshAgents(delayMs: Long = 0L) {
@@ -7046,7 +7901,7 @@ index eb21adc..930cea4 100644
          agentsJob?.cancel()
          agentsJob = backendScope.launch {
              if (delayMs > 0L) delay(delayMs)
-@@ -661,6 +697,7 @@ class OpenCodeChatBackend(
+@@ -661,6 +701,7 @@ class OpenCodeChatBackend(
      }
  
      suspend fun refreshSessions() {
@@ -7054,6 +7909,32 @@ index eb21adc..930cea4 100644
          val res = client.get("/session?limit=200&parentID=null").getOrElse { return }
          // sub-agent sessions (made by the task tool) have a parentID: the sidebar nests them under their chat
          val all = client.get("/session?limit=300").getOrNull()
+@@ -738,6 +779,7 @@ class OpenCodeChatBackend(
+         }
+         if ((_allModels.value.isEmpty() || _modelsError.value != null) && modelsJob?.isActive != true) refreshModels()
+         if (_agents.value.isEmpty() && agentsJob?.isActive != true) refreshAgents()
++        refreshSlashCommands()
+     }
+ 
+     /** The folder of the fresh chat (nothing sent yet). */
+@@ -778,6 +820,7 @@ class OpenCodeChatBackend(
+         }
+         if ((_allModels.value.isEmpty() || _modelsError.value != null) && modelsJob?.isActive != true) refreshModels()
+         if (_agents.value.isEmpty() && agentsJob?.isActive != true) refreshAgents()
++        refreshSlashCommands()
+     }
+ 
+     /**
+@@ -918,6 +961,9 @@ class OpenCodeChatBackend(
+ 
+     /** Everything that may have been missed while the event stream was down. */
+     private suspend fun resync() {
++        refreshModels()
++        refreshAgents()
++        refreshSlashCommands()
+         refreshSessions()
+         attachedId?.takeIf { it in createdSnapshot() }?.let { reload(it, latestOnly = true) }
+     }
 diff --git a/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt b/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt
 new file mode 100644
 index 0000000..a83a088
@@ -7905,7 +8786,7 @@ index 2cbd397..745194b 100644
          }
          if (onOpenAgentMemory != null) {
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
-index 5508a2f..3e83656 100644
+index 5508a2f..7cdf691 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 +++ b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 @@ -450,8 +450,10 @@ fun ChatScreen(
@@ -7986,7 +8867,7 @@ index 5508a2f..3e83656 100644
      // the user (an approval or a question)
      val waitingForUser = (isClaudeChat && claudePending.isNotEmpty()) || (isOpenCodeChat && openCodePending.isNotEmpty()) || (isCodexChat && codexPending.isNotEmpty()) ||
 -        (isDshChat && dshPending.isNotEmpty()) ||
-+        (isDshChat && dshPending.isNotEmpty()) || ai.antigem.ui.hermes.hermesPendingOnScreen().isNotEmpty() ||
++        (isDshChat && dshPending.isNotEmpty()) || (isHermesChat && ai.antigem.ui.hermes.hermesPendingOnScreen().isNotEmpty()) ||
          lastToolCalls.any { it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE" }
      val showWorkingRow = (isRunningOrStreaming || holdingTail) && !waitingForUser && !footerShown
  
@@ -8050,8 +8931,8 @@ index 5508a2f..3e83656 100644
                  val dshOnScreen = ai.antigem.ui.dsh.isDshChatOnScreen()
 -                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen) {
 -                    if (dshOnScreen) {
-+                val hermesOnScreen = ai.antigem.ui.hermes.isHermesChatOnScreen()
-+                val hermesApprovalItemsNow = ai.antigem.ui.hermes.hermesApprovalItemsOnScreen()
++                val hermesOnScreen = isHermesChat && ai.antigem.ui.hermes.isHermesChatOnScreen()
++                val hermesApprovalItemsNow = if (hermesOnScreen) ai.antigem.ui.hermes.hermesApprovalItemsOnScreen() else emptyList()
 +                val approvalItems = remember(pendingApprovals, claudePending, openCodePending, codexPending, isClaudeChat, isOpenCodeChat, isCodexChat, dshPendingNow, dshOnScreen, hermesOnScreen, hermesApprovalItemsNow) {
 +                    if (hermesOnScreen) {
 +                        hermesApprovalItemsNow
@@ -8175,7 +9056,7 @@ index 5508a2f..3e83656 100644
          )
      }
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ChatViewModel.kt b/app/src/main/java/ai/antigem/ui/chat/ChatViewModel.kt
-index f834d34..061d27a 100644
+index f834d34..7b0c985 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ChatViewModel.kt
 +++ b/app/src/main/java/ai/antigem/ui/chat/ChatViewModel.kt
 @@ -94,6 +94,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
@@ -8542,8 +9423,8 @@ index f834d34..061d27a 100644
 -    fun sendQueuedNow(id: String) { if (isDshActive) dshBackend.sendQueuedNow(id) else if (isCodexActive) codexBackend.sendQueuedNow(id) else if (isClaudeActive) claudeBackend.sendQueuedNow(id) else if (!isOpenCodeActive && !isLocalActive) agyBackend.sendQueuedNow(id) }
 -    fun deleteQueued(id: String) { if (isDshActive) dshBackend.deleteQueued(id) else if (isCodexActive) codexBackend.deleteQueued(id) else if (!isClaudeActive && !isOpenCodeActive && !isLocalActive) agyBackend.deleteQueued(id) }
 +    val queuedMessages = byAgent(agyBackend.queuedMessages, claudeBackend.queuedMessages, noQueued, codexBackend.queuedMessages, noQueued, dshBackend.queuedMessages, hermesBackend.queuedMessages)
-+    fun sendQueuedNow(id: String) { if (isDshActive) dshBackend.sendQueuedNow(id) else if (isHermesActive) {} else if (isCodexActive) codexBackend.sendQueuedNow(id) else if (isClaudeActive) claudeBackend.sendQueuedNow(id) else if (!isOpenCodeActive && !isLocalActive) agyBackend.sendQueuedNow(id) }
-+    fun deleteQueued(id: String) { if (isDshActive) dshBackend.deleteQueued(id) else if (isHermesActive) {} else if (isCodexActive) codexBackend.deleteQueued(id) else if (!isClaudeActive && !isOpenCodeActive && !isLocalActive) agyBackend.deleteQueued(id) }
++    fun sendQueuedNow(id: String) { if (isDshActive) dshBackend.sendQueuedNow(id) else if (isHermesActive) hermesBackend.sendQueuedNow(id) else if (isCodexActive) codexBackend.sendQueuedNow(id) else if (isClaudeActive) claudeBackend.sendQueuedNow(id) else if (!isOpenCodeActive && !isLocalActive) agyBackend.sendQueuedNow(id) }
++    fun deleteQueued(id: String) { if (isDshActive) dshBackend.deleteQueued(id) else if (isHermesActive) hermesBackend.deleteQueued(id) else if (isCodexActive) codexBackend.deleteQueued(id) else if (!isClaudeActive && !isOpenCodeActive && !isLocalActive) agyBackend.deleteQueued(id) }
      fun applyQuotaSummary(summary: ai.antigem.domain.model.QuotaSummaryResponse) = agyBackend.applyQuotaSummary(summary)
      fun refreshQuotas(force: Boolean = true, showToastFeedback: Boolean = false) {
          if (isLocalActive) {
@@ -8642,7 +9523,7 @@ index f834d34..061d27a 100644
              AgentKind.CODEX -> codexBackend.pendingApprovals.value.isNotEmpty() || codexBackend.queuedMessages.value.isNotEmpty()
              AgentKind.OPENCODE -> openCodeBackend.pendingPermissions.value.isNotEmpty()
              AgentKind.DSH -> dshBackend.pendingApprovals.value.isNotEmpty() || dshBackend.queuedMessages.value.isNotEmpty()
-+            AgentKind.HERMES -> hermesBackend.pendingApprovals.value.isNotEmpty() || hermesBackend.queuedMessages.value.isNotEmpty()
++            AgentKind.HERMES -> hermesBackend.pendingApprovals.value.any { it.sessionId == null || it.sessionId == c.id } || hermesBackend.queuedMessages.value.isNotEmpty()
              AgentKind.LOCAL -> false
          }
          val busy = waiting || backend.isStreaming.value || memoryWait != null
@@ -8766,10 +9647,10 @@ index 1314fe6..2289919 100644
                      modifier = Modifier.size(15.dp)
 diff --git a/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt b/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt
 new file mode 100644
-index 0000000..1dc4034
+index 0000000..3a58c17
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/ui/hermes/HermesChatUi.kt
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,235 @@
 +package ai.antigem.ui.hermes
 +
 +import androidx.compose.foundation.background
@@ -8862,26 +9743,42 @@ index 0000000..1dc4034
 +fun modelLabelOnScreen(modelId: String): String =
 +    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.hermesBackend?.modelLabel(modelId) ?: modelId
 +
++/** Requests of the open Hermes chat only (a chat running in the background keeps its own approvals). */
++private fun hermesPendingFor(chatId: String?, pending: List<HermesPending>): List<HermesPending> =
++    if (chatId == null) emptyList() else pending.filter { it.sessionId == null || it.sessionId == chatId }
++
 +/** Permission requests waiting in the Hermes chat on screen. */
 +@androidx.compose.runtime.Composable
-+fun hermesPendingOnScreen(): List<HermesPending> =
-+    ai.antigem.ui.chat.ChatViewModelHolder.peek()?.hermesBackend?.pendingApprovals?.collectAsState()?.value.orEmpty()
++fun hermesPendingOnScreen(): List<HermesPending> {
++    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return emptyList()
++    val conv = vm.currentConversation.collectAsState().value
++    val pending = vm.hermesBackend.pendingApprovals.collectAsState().value
++    if (conv == null || conv.agent != AgentKind.HERMES) return emptyList()
++    return hermesPendingFor(conv.id, pending)
++}
 +
 +/** The approval panel items of the Hermes chat on screen. */
 +@androidx.compose.runtime.Composable
 +fun hermesApprovalItemsOnScreen(): List<ApprovalItem> {
 +    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return emptyList()
-+    return hermesApprovalItems(vm.hermesBackend.pendingApprovals.collectAsState().value, vm.hermesBackend)
++    val conv = vm.currentConversation.collectAsState().value
++    val pending = vm.hermesBackend.pendingApprovals.collectAsState().value
++    if (conv == null || conv.agent != AgentKind.HERMES) return emptyList()
++    return hermesApprovalItems(hermesPendingFor(conv.id, pending), vm.hermesBackend)
 +}
 +
 +fun hermesApproveAllPending() {
++    if (!hermesChatOnScreenNow()) return
 +    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return
-+    vm.hermesBackend.pendingApprovals.value.forEach { vm.hermesBackend.approve(it.key) }
++    val conv = vm.currentConversation.value ?: return
++    hermesPendingFor(conv.id, vm.hermesBackend.pendingApprovals.value).forEach { vm.hermesBackend.approve(it.key) }
 +}
 +
 +fun hermesDenyAllPending() {
++    if (!hermesChatOnScreenNow()) return
 +    val vm = ai.antigem.ui.chat.ChatViewModelHolder.peek() ?: return
-+    vm.hermesBackend.pendingApprovals.value.forEach { vm.hermesBackend.deny(it.key) }
++    val conv = vm.currentConversation.value ?: return
++    hermesPendingFor(conv.id, vm.hermesBackend.pendingApprovals.value).forEach { vm.hermesBackend.deny(it.key) }
 +}
 +
 +/** The setup card a fresh Hermes chat shows while Hermes can't be used (not installed, installing, server off…). */
