@@ -5545,10 +5545,10 @@ index 0000000..321c358
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 new file mode 100644
-index 0000000..d38aa27
+index 0000000..7d30a3b
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
-@@ -0,0 +1,1864 @@
+@@ -0,0 +1,1862 @@
 +package ai.antigem.data.agent.hermes
 +
 +import android.app.Application
@@ -7308,39 +7308,37 @@ index 0000000..d38aa27
 +
 +    // ------------------------------------------------------------------ install / update
 +
-+    fun startCliJob(action: String) {
-+        if (_cliJob.value?.running == true) return
++    fun startCliJob(action: String): Job = backendScope.launch {
++        if (_cliJob.value?.running == true) return@launch
 +        _state.value = HermesState.INSTALLING
-+        backendScope.launch {
-+            val started = client.startCliJob(action)
-+            if (started.isFailure) {
-+                _toasts.tryEmit("Could not start Hermes $action: ${started.exceptionOrNull()?.message}")
-+                refreshStatus()
-+                return@launch
-+            }
-+            _cliJob.value = started.getOrNull() ?: HermesCliJob(kind = action, running = true)
-+            while (true) {
-+                delay(1_500)
-+                val j = client.cliJob().getOrNull()
-+                if (j != null) _cliJob.value = j
-+                if (j == null || !j.running) break
-+            }
-+            val done = _cliJob.value
-+            if (done?.exit_code == 0) {
-+                _toasts.tryEmit("Hermes Agent installed")
-+            } else if (done != null && done.running == false) {
-+                val tail = done.log.trimEnd().lines().lastOrNull { it.isNotBlank() }?.take(180)
-+                val why = when (done.exit_code) {
-+                    null -> "Hermes installation failed"
-+                    else -> "Hermes installation failed (exit ${done.exit_code})"
-+                }
-+                _toasts.tryEmit(why + (tail?.let { ": $it" } ?: ""))
-+            }
++        val started = client.startCliJob(action)
++        if (started.isFailure) {
++            _toasts.tryEmit("Could not start Hermes $action: ${started.exceptionOrNull()?.message}")
 +            refreshStatus()
-+            if (_state.value == HermesState.READY) {
-+                refreshConversations()
-+                refreshModels()
++            return@launch
++        }
++        _cliJob.value = started.getOrNull() ?: HermesCliJob(kind = action, running = true)
++        while (true) {
++            delay(1_500)
++            val j = client.cliJob().getOrNull()
++            if (j != null) _cliJob.value = j
++            if (j == null || !j.running) break
++        }
++        val done = _cliJob.value
++        if (done?.exit_code == 0) {
++            _toasts.tryEmit("Hermes Agent installed")
++        } else if (done != null && done.running == false) {
++            val tail = done.log.trimEnd().lines().lastOrNull { it.isNotBlank() }?.take(180)
++            val why = when (done.exit_code) {
++                null -> "Hermes installation failed"
++                else -> "Hermes installation failed (exit ${done.exit_code})"
 +            }
++            _toasts.tryEmit(why + (tail?.let { ": $it" } ?: ""))
++        }
++        refreshStatus()
++        if (_state.value == HermesState.READY) {
++            refreshConversations()
++            refreshModels()
 +        }
 +    }
 +}
@@ -8846,7 +8844,7 @@ index a976693..520bfc3 100644
      }
  
 diff --git a/app/src/main/java/ai/antigem/data/jarvis/JarvisMcp.kt b/app/src/main/java/ai/antigem/data/jarvis/JarvisMcp.kt
-index de6f1f1..330f5c3 100644
+index de6f1f1..bc44ed7 100644
 --- a/app/src/main/java/ai/antigem/data/jarvis/JarvisMcp.kt
 +++ b/app/src/main/java/ai/antigem/data/jarvis/JarvisMcp.kt
 @@ -147,9 +147,9 @@ object JarvisMcp {
@@ -9020,7 +9018,7 @@ index de6f1f1..330f5c3 100644
 -                    vm.mcpServers.value.forEach { s -> put(JSONObject().put("name", s.name).put("status", s.status.removePrefix("MCP_SERVER_STATUS_").lowercase()).put("enabled", s.isEnabled).put("tools", s.tools.size)) }
 +                if (AgentKind.OPENCODE in vm.enabledAgents.value) out.put("opencode_mcp", JSONArray().apply {
 +                    runCatching { vm.openCodeBackend.client.mcpList().getOrNull() }.getOrNull()?.forEach { s ->
-+                        put(JSONObject().put("name", s.name).put("status", s.status).put("enabled", s.status.lowercase() != "disabled"))
++                        put(JSONObject().put("name", s.name).put("status", s.status ?: "unknown").put("enabled", !s.status.equals("disabled", true)))
 +                    }
                  })
 -                out.put("where", "Claude Code: Settings → Claude Code → MCP. Antigravity: Settings → MCP Servers.")
@@ -9058,13 +9056,15 @@ index de6f1f1..330f5c3 100644
          AgentKind.AGY -> vm.agyBackend.enabledModels.value
      }
  
-@@ -1424,17 +1441,16 @@ object JarvisMcp {
+@@ -1424,17 +1441,18 @@ object JarvisMcp {
      }
  
      private fun listModels(args: JSONObject): JSONObject {
 -        val which = args.optString("agent", "").lowercase().ifBlank { vm.currentConversation.value?.agent?.name?.lowercase() ?: "all" }
 +        val onScreen = vm.currentConversation.value?.agent?.name?.lowercase().orEmpty()
-+        val which = args.optString("agent", "").lowercase().ifBlank { onScreen.takeIf { AgentKind.isKept(it) } ?: "all" }
++        val which = args.optString("agent", "").lowercase().ifBlank {
++            AgentKind.KEPT.firstOrNull { it.name.equals(onScreen, true) }?.name?.lowercase() ?: "all"
++        }
          return json(JSONObject().apply {
              fun section(key: String, kind: AgentKind, selected: String) {
                  put(key, JSONArray().apply {
@@ -9079,7 +9079,7 @@ index de6f1f1..330f5c3 100644
              if ((which == "all" || which == "dsh") && AgentKind.DSH in vm.enabledAgents.value) section("dsh", AgentKind.DSH, vm.dshBackend.selectedModelId.value)
              put("jarvis_chat_model", JarvisPreferences.modelId.value.ifBlank { "default" })
          })
-@@ -1466,6 +1482,7 @@ object JarvisMcp {
+@@ -1466,6 +1484,7 @@ object JarvisMcp {
              if (kind == AgentKind.OPENCODE && JarvisPreferences.currentChatAgent.value == AgentKind.OPENCODE.name) JarvisController.jarvisOpenCode.selectModel(m.id)
              if (kind == AgentKind.CODEX && JarvisPreferences.currentChatAgent.value == AgentKind.CODEX.name) JarvisController.jarvisCodex.selectModel(m.id)
              if (kind == AgentKind.DSH && JarvisPreferences.currentChatAgent.value == AgentKind.DSH.name) JarvisController.jarvisDsh.selectModel(m.id)
@@ -9087,7 +9087,7 @@ index de6f1f1..330f5c3 100644
              return text("The Jarvis chat now uses ${m.displayName.ifBlank { m.id }}.")
          }
          val conv = vm.currentConversation.value ?: return error("No chat on screen. Pass id to change another chat.")
-@@ -1586,10 +1603,10 @@ object JarvisMcp {
+@@ -1586,10 +1605,10 @@ object JarvisMcp {
              bool("show_message_stats", "Token, cache and time stats under each reply", false, { vm.showMessageStats.value }, { vm.setShowMessageStats(it) }),
              bool("floating_bubble", "Floating chat bubble over other apps", false, { vm.isFloatingBubbleEnabled.value }, { vm.setFloatingBubbleEnabled(it) }),
              bool("vibrate_when_chat_done", "A light buzz when a chat finishes", false, { ChatCompletionMonitor.vibrate.value }, { ChatCompletionMonitor.setVibrate(it) }),
@@ -9447,10 +9447,18 @@ index 262ac9c..bec6383 100644
      })
  
 diff --git a/app/src/main/java/ai/antigem/data/teams/engine/EngineRunner.kt b/app/src/main/java/ai/antigem/data/teams/engine/EngineRunner.kt
-index 63930c0..70b9ec5 100644
+index 63930c0..56ef107 100644
 --- a/app/src/main/java/ai/antigem/data/teams/engine/EngineRunner.kt
 +++ b/app/src/main/java/ai/antigem/data/teams/engine/EngineRunner.kt
-@@ -178,6 +178,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
+@@ -75,6 +75,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
+             AgentKind.OPENCODE -> vm.openCodeBackend.previewPage(id, cursor, detail)
+             AgentKind.DSH -> vm.dshBackend.previewPage(id, cursor, detail)
+             AgentKind.AGY -> return hubPage(id, cursor)
++            AgentKind.HERMES -> error("Hermes chats can't be team members yet")
+             AgentKind.LOCAL -> error("Unsupported Teams agent")
+         }
+         return WorkPage(messages, older?.takeUnless { it == cursor })
+@@ -178,6 +179,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
              vm.agyBackend.rememberChatModel(id, chosen)
              AgySession(vm, hub, id, enum).apply { appliedModel = chosen; appliedEffort = s.effort; appliedPersonaKey = s.personaKey }
          }
@@ -9458,7 +9466,7 @@ index 63930c0..70b9ec5 100644
          AgentKind.LOCAL -> error("On-device chats can't be team members")
      }
  
-@@ -219,6 +220,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
+@@ -219,6 +221,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
                  appliedModel = chosen; appliedEffort = s.effort; appliedPersonaKey = s.personaKey
              }
          }
@@ -9466,7 +9474,7 @@ index 63930c0..70b9ec5 100644
          AgentKind.LOCAL -> error("On-device chats can't be team members")
      }
  
-@@ -292,14 +294,15 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
+@@ -292,14 +295,15 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
          AgentKind.DSH -> vm.dshBackend.resolvedDefaultModel().ifBlank { localFallback }
          AgentKind.AGY -> vm.agyBackend.selectedModelId.value.ifBlank { localFallback }
          AgentKind.CLAUDE -> "default"
@@ -9695,7 +9703,7 @@ index 9cd09fa..066f62e 100644
              val isOn = option.agent in selected
              val accent = option.agent.accent()
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ActiveWork.kt b/app/src/main/java/ai/antigem/ui/chat/ActiveWork.kt
-index 9cae5be..e69253c 100644
+index 9cae5be..a8962c0 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ActiveWork.kt
 +++ b/app/src/main/java/ai/antigem/ui/chat/ActiveWork.kt
 @@ -41,6 +41,7 @@ internal data class ActiveWork(
@@ -9706,18 +9714,50 @@ index 9cae5be..e69253c 100644
                  AgentKind.LOCAL -> L.settings.power.local
              })
          }
-@@ -77,8 +78,9 @@ internal fun ChatViewModel.observeActiveWork(): Flow<ActiveWork> {
-         turns(AgentKind.CLAUDE, claudeBackend.conversations, claudeBackend.currentConversation, claudeBackend.isCurrentChatActivelyRunning),
-         turns(AgentKind.OPENCODE, openCodeBackend.conversations, openCodeBackend.currentConversation, openCodeBackend.isCurrentChatActivelyRunning),
-         turns(AgentKind.CODEX, codexBackend.conversations, codexBackend.currentConversation, codexBackend.isCurrentChatActivelyRunning),
+@@ -73,12 +74,17 @@ private fun turns(
+ 
+ internal fun ChatViewModel.observeActiveWork(): Flow<ActiveWork> {
+     val runningChats = combine(
+-        turns(AgentKind.AGY, agyBackend.conversations, agyBackend.currentConversation, agyBackend.isCurrentChatActivelyRunning),
+-        turns(AgentKind.CLAUDE, claudeBackend.conversations, claudeBackend.currentConversation, claudeBackend.isCurrentChatActivelyRunning),
+-        turns(AgentKind.OPENCODE, openCodeBackend.conversations, openCodeBackend.currentConversation, openCodeBackend.isCurrentChatActivelyRunning),
+-        turns(AgentKind.CODEX, codexBackend.conversations, codexBackend.currentConversation, codexBackend.isCurrentChatActivelyRunning),
 -        turns(AgentKind.DSH, dshBackend.conversations, dshBackend.currentConversation, dshBackend.isCurrentChatActivelyRunning)
 -    ) { a, b, c, d, e -> a + b + c + d + e }
-+        turns(AgentKind.DSH, dshBackend.conversations, dshBackend.currentConversation, dshBackend.isCurrentChatActivelyRunning),
-+        turns(AgentKind.HERMES, hermesBackend.conversations, hermesBackend.currentConversation, hermesBackend.isCurrentChatActivelyRunning)
-+    ) { a, b, c, d, e, f -> a + b + c + d + e + f }
++        combine(
++            turns(AgentKind.AGY, agyBackend.conversations, agyBackend.currentConversation, agyBackend.isCurrentChatActivelyRunning),
++            turns(AgentKind.CLAUDE, claudeBackend.conversations, claudeBackend.currentConversation, claudeBackend.isCurrentChatActivelyRunning),
++            turns(AgentKind.OPENCODE, openCodeBackend.conversations, openCodeBackend.currentConversation, openCodeBackend.isCurrentChatActivelyRunning)
++        ) { a, b, c -> a + b + c },
++        combine(
++            turns(AgentKind.CODEX, codexBackend.conversations, codexBackend.currentConversation, codexBackend.isCurrentChatActivelyRunning),
++            turns(AgentKind.DSH, dshBackend.conversations, dshBackend.currentConversation, dshBackend.isCurrentChatActivelyRunning),
++            turns(AgentKind.HERMES, hermesBackend.conversations, hermesBackend.currentConversation, hermesBackend.isCurrentChatActivelyRunning)
++        ) { a, b, c -> a + b + c }
++    ) { a, b -> a + b }
      val busyInstances = agyBackend.activeInstances.map { instances ->
          instances.filter { it.isBusy }.map { it.conversationId }.toSet()
      }.distinctUntilChanged()
+diff --git a/app/src/main/java/ai/antigem/ui/chat/AgentUpdateController.kt b/app/src/main/java/ai/antigem/ui/chat/AgentUpdateController.kt
+index e3d6471..a7851ec 100644
+--- a/app/src/main/java/ai/antigem/ui/chat/AgentUpdateController.kt
++++ b/app/src/main/java/ai/antigem/ui/chat/AgentUpdateController.kt
+@@ -207,6 +207,7 @@ internal class AgentUpdateController(
+         AgentKind.OPENCODE -> vm.openCodeBackend.cliJob.value.let { it to (it?.exit_code == 0) }
+         AgentKind.CODEX -> vm.codexBackend.cliJob.value.let { it to (it?.exit_code == 0) }
+         AgentKind.DSH -> vm.dshBackend.cliJob.value.let { it to (it?.exit_code == 0) }
++        AgentKind.HERMES -> vm.hermesBackend.cliJob.value.let { it to (it?.exit_code == 0) }
+         AgentKind.AGY -> BridgeInfo.job.value.let { it to (it?.exitCode == 0) }
+         AgentKind.LOCAL -> null to false
+     }
+@@ -242,6 +243,7 @@ internal class AgentUpdateController(
+                         AgentKind.OPENCODE -> vm.openCodeBackend.startCliJob("update")
+                         AgentKind.CODEX -> vm.codexBackend.startCliJob("update")
+                         AgentKind.DSH -> vm.dshBackend.startCliJob("update")
++                        AgentKind.HERMES -> vm.hermesBackend.startCliJob("update")
+                         AgentKind.AGY -> BridgeInfo.updateAgy(app)
+                         AgentKind.LOCAL -> error("No CLI")
+                     }
 diff --git a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt b/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
 index 759d41d..3e943c2 100644
 --- a/app/src/main/java/ai/antigem/ui/chat/ChatScreen.kt
@@ -13713,7 +13753,7 @@ index 65aeed0..4d3ddc4 100644
      fun setAgents(value: Set<AgentKind>) {
          prefs?.edit()?.putStringSet(KEY_AGENTS, value.map { it.name }.toSet())?.apply()
 diff --git a/app/src/main/java/ai/antigem/ui/onboarding/OnboardingHost.kt b/app/src/main/java/ai/antigem/ui/onboarding/OnboardingHost.kt
-index 67fff74..4eb6895 100644
+index 67fff74..05156d2 100644
 --- a/app/src/main/java/ai/antigem/ui/onboarding/OnboardingHost.kt
 +++ b/app/src/main/java/ai/antigem/ui/onboarding/OnboardingHost.kt
 @@ -142,7 +142,7 @@ fun OnboardingHost(
@@ -13721,7 +13761,7 @@ index 67fff74..4eb6895 100644
          finishing = true
          scope.launch {
 -            val chosen = agents.ifEmpty { setOf(AgentKind.AGY) }
-+            val chosen = agents.filter { AgentKind.isKept(it) }.ifEmpty { AgentKind.DEFAULT_ENABLED }
++            val chosen = agents.filter { AgentKind.isKept(it) }.ifEmpty { AgentKind.DEFAULT_ENABLED }.toSet()
              prefs.setGemmyEnabled(gemmy)
              prefs.setHasSeenGemmyIntro(true)
              prefs.setTerminalLauncherEnabled(terminalIcon)
@@ -14214,6 +14254,25 @@ index 387d528..a8ca672 100644
          else -> Modifier
      }
      ClaudeCard(importTag) {
+diff --git a/app/src/main/java/ai/antigem/ui/settings/extensions/McpEnvironmentPicker.kt b/app/src/main/java/ai/antigem/ui/settings/extensions/McpEnvironmentPicker.kt
+index bfc76be..7091b66 100644
+--- a/app/src/main/java/ai/antigem/ui/settings/extensions/McpEnvironmentPicker.kt
++++ b/app/src/main/java/ai/antigem/ui/settings/extensions/McpEnvironmentPicker.kt
+@@ -212,6 +212,7 @@ private fun Modifier.headerNameTarget(agent: AgentKind): Modifier = when (agent)
+     AgentKind.OPENCODE -> searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.environment.headerName, hint = L.settings.environment.pickHint, page = "MCP")
+     AgentKind.CODEX -> searchableSetting(SettingsSection.CODEX_PAGE, L.settings.environment.headerName, hint = L.settings.environment.pickHint, page = "MCP")
+     AgentKind.DSH -> searchableSetting(SettingsSection.DSH_PAGE, L.settings.environment.headerName, hint = L.settings.environment.pickHint, page = "MCP")
++    AgentKind.HERMES -> searchableSetting(SettingsSection.HERMES_PAGE, L.settings.environment.headerName, hint = L.settings.environment.pickHint, page = "MCP")
+     AgentKind.LOCAL -> this
+ }
+ 
+@@ -221,5 +222,6 @@ private fun Modifier.bearerTarget(agent: AgentKind): Modifier = when (agent) {
+     AgentKind.OPENCODE -> searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.environment.bearer, hint = L.settings.environment.pickHint, page = "MCP")
+     AgentKind.CODEX -> searchableSetting(SettingsSection.CODEX_PAGE, L.settings.environment.bearer, hint = L.settings.environment.pickHint, page = "MCP")
+     AgentKind.DSH -> searchableSetting(SettingsSection.DSH_PAGE, L.settings.environment.bearer, hint = L.settings.environment.pickHint, page = "MCP")
++    AgentKind.HERMES -> searchableSetting(SettingsSection.HERMES_PAGE, L.settings.environment.bearer, hint = L.settings.environment.pickHint, page = "MCP")
+     AgentKind.LOCAL -> this
+ }
 diff --git a/app/src/main/java/ai/antigem/ui/settings/extensions/SetupWithAiDialog.kt b/app/src/main/java/ai/antigem/ui/settings/extensions/SetupWithAiDialog.kt
 index 4bd02fa..e4ad354 100644
 --- a/app/src/main/java/ai/antigem/ui/settings/extensions/SetupWithAiDialog.kt
