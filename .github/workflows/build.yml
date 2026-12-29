@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: antigem/antigem
-          ref: dad91faa838c408434369e6fe1abc728629ce736
+          ref: 978514d4f5c0c5f3a6d44c788909432c22770df0
           fetch-depth: 0
           path: source
           submodules: true
@@ -34,6 +34,11 @@ jobs:
           git -C source apply --check "$GITHUB_WORKSPACE/customization/hermes/hermes.patch"
           git -C source apply "$GITHUB_WORKSPACE/customization/hermes/hermes.patch"
           git -C source diff --stat
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          yes | "$SDKMANAGER" "platforms;android-37.2" "build-tools;37.0.0" "ndk;27.1.12297006"
       - name: Set up Java 21
         uses: actions/setup-java@v5
         with:
@@ -71,11 +76,11 @@ jobs:
       - name: Archive corresponding source
         run: |
           mkdir -p deliverables
-          tar --exclude='.git' --exclude='release.jks' -czf deliverables/Ethos-Agent-2.0.9-source.tar.gz -C source .
+          tar --exclude='.git' --exclude='release.jks' -czf deliverables/Ethos-Agent-0.1-source.tar.gz -C source .
           cp source/ethos-icon-preview.png deliverables/
       - name: Restore persistent Ethos signing key
         env:
-          KEYSTORE: ${{ secrets.AGENTX_KEYSTORE_BASE64 }}
+          KEYSTORE: ${{ secrets.ETHOS_KEYSTORE_BASE64 }}
         run: |
           test -n "$KEYSTORE"
           umask 077
@@ -83,26 +88,26 @@ jobs:
       - name: Build Ethos Agent release
         working-directory: source
         env:
-          ETHOS_KEYSTORE_PASSWORD: ${{ secrets.AGENTX_KEYSTORE_PASSWORD }}
+          ETHOS_KEYSTORE_PASSWORD: ${{ secrets.ETHOS_KEYSTORE_PASSWORD }}
         run: |
           ./gradlew :app:assembleRelease -Pnetcap=bundle --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain
       - name: Verify and package APK
         run: |
-          cp source/app/build/outputs/apk/release/antiGem-release.apk deliverables/Ethos-Agent-2.0.9.apk
-          BT="$ANDROID_HOME/build-tools/36.0.0"
-          "$BT/apksigner" verify --verbose --print-certs deliverables/Ethos-Agent-2.0.9.apk | tee deliverables/signature.txt
-          "$BT/aapt2" dump badging deliverables/Ethos-Agent-2.0.9.apk > deliverables/manifest.txt
+          cp source/app/build/outputs/apk/release/antiGem-release.apk deliverables/Ethos-Agent-0.1.apk
+          BT="$ANDROID_HOME/build-tools/37.0.0"
+          "$BT/apksigner" verify --verbose --print-certs deliverables/Ethos-Agent-0.1.apk | tee deliverables/signature.txt
+          "$BT/aapt2" dump badging deliverables/Ethos-Agent-0.1.apk > deliverables/manifest.txt
           grep -q "package: name='app.ethos1'" deliverables/manifest.txt
           grep -q "application-label:'Ethos Agent'" deliverables/manifest.txt
           cp source/app/build/outputs/mapping/release/mapping.txt deliverables/
           cd deliverables
-          sha256sum Ethos-Agent-2.0.9.apk Ethos-Agent-2.0.9-source.tar.gz > SHA256SUMS
+          sha256sum Ethos-Agent-0.1.apk Ethos-Agent-0.1-source.tar.gz > SHA256SUMS
       - name: Upload Ethos Agent
         uses: actions/upload-artifact@v4
         with:
-          name: Ethos-Agent-2.0.9
+          name: Ethos-Agent-0.1
           path: deliverables/
           if-no-files-found: error
           retention-days: 30

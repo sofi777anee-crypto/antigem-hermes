@@ -1,13 +1,13 @@
 # Ethos Agent
 
-A build repository that takes the pinned upstream [AntiGem](https://github.com/antigem/antigem) v2.0.9 source
-(`dad91faa838c408434369e6fe1abc728629ce736`), keeps three coding agents — **OpenCode**, **Hermes Agent**
+A build repository that takes the pinned upstream [AntiGem](https://github.com/antigem/antigem) v3.0.0-beta.9 source
+(`978514d4f5c0c5f3a6d44c788909432c22770df0`), keeps three coding agents — **OpenCode**, **Hermes Agent**
 ([Nous Research](https://github.com/NousResearch/hermes-agent)) and **DeepSeek Harness** — and makes the system
 prompt fully the user's own. The result is **Ethos Agent**: same package renamed (`app.ethos1`), own launcher icon
 (a hand holding a sprout) and launcher label.
 
 The build applies `hermes/hermes.patch` to the pinned upstream checkout, then the Ethos branding (`branding/`), and
-builds the signed `Ethos-Agent-2.0.9.apk` with GitHub Actions (`.github/workflows/build.yml`). The workflow also
+builds the signed `Ethos-Agent-0.1.apk` with GitHub Actions (`.github/workflows/build.yml`). The workflow also
 publishes the corresponding patched source archive.
 
 ## The one system prompt
@@ -57,7 +57,7 @@ GitHub Actions runs on push to `main` (or manually). Required repository secrets
 - `AGENTX_KEYSTORE_BASE64` — base64 of the persistent Ethos signing keystore (`app/release.jks`, alias `agentx`)
 - `AGENTX_KEYSTORE_PASSWORD` — its password (`ETHOS_KEYSTORE_PASSWORD` in the build)
 
-Outputs are uploaded as the `Ethos-Agent-2.0.9` workflow artifact (APK, source archive, mapping, signature and
+Outputs are uploaded as the `Ethos-Agent-0.1` workflow artifact (APK, source archive, mapping, signature and
 manifest dumps, SHA256SUMS).
 
 ## Licenses
