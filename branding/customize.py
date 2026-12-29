@@ -98,7 +98,7 @@ for file in (ROOT / "scripts").glob("*.sh"):
         file.write_text(changed)
 
 (ROOT / "ETHOS-BUILD.md").write_text(
-    "# Ethos Agent 0.1\n\nDerived from AntiGem v3.0.0-beta.9 (GPL-3.0-or-later).\n"
+    "# Ethos Agent 0.2\n\nDerived from AntiGem v3.0.0-beta.9 (GPL-3.0-or-later).\n"
     "Original copyright: Santosh Kurmi. Original LICENSE is preserved.\n"
     "Changes: Ethos Agent name and artwork, application ID app.ethos1, Termux shim names, "
     "am caller package, local ports, separate chroot directory, private signing key, manual app "

@@ -7,7 +7,7 @@ prompt fully the user's own. The result is **Ethos Agent**: same package renamed
 (a hand holding a sprout) and launcher label.
 
 The build applies `hermes/hermes.patch` to the pinned upstream checkout, then the Ethos branding (`branding/`), and
-builds the signed `Ethos-Agent-0.1.apk` with GitHub Actions (`.github/workflows/build.yml`). The workflow also
+builds the signed `Ethos-Agent-0.2.apk` with GitHub Actions (`.github/workflows/build.yml`). The workflow also
 publishes the corresponding patched source archive.
 
 ## The one system prompt
@@ -57,7 +57,7 @@ GitHub Actions runs on push to `main` (or manually). Required repository secrets
 - `AGENTX_KEYSTORE_BASE64` — base64 of the persistent Ethos signing keystore (`app/release.jks`, alias `agentx`)
 - `AGENTX_KEYSTORE_PASSWORD` — its password (`ETHOS_KEYSTORE_PASSWORD` in the build)
 
-Outputs are uploaded as the `Ethos-Agent-0.1` workflow artifact (APK, source archive, mapping, signature and
+Outputs are uploaded as the `Ethos-Agent-0.2` workflow artifact (APK, source archive, mapping, signature and
 manifest dumps, SHA256SUMS).
 
 ## Licenses

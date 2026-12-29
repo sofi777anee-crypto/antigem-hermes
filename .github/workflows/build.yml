@@ -76,7 +76,7 @@ jobs:
       - name: Archive corresponding source
         run: |
           mkdir -p deliverables
-          tar --exclude='.git' --exclude='release.jks' -czf deliverables/Ethos-Agent-0.1-source.tar.gz -C source .
+          tar --exclude='.git' --exclude='release.jks' -czf deliverables/Ethos-Agent-0.2-source.tar.gz -C source .
           cp source/ethos-icon-preview.png deliverables/
       - name: Restore persistent Ethos signing key
         env:
@@ -95,19 +95,19 @@ jobs:
             -Pkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain
       - name: Verify and package APK
         run: |
-          cp source/app/build/outputs/apk/release/antiGem-release.apk deliverables/Ethos-Agent-0.1.apk
+          cp source/app/build/outputs/apk/release/antiGem-release.apk deliverables/Ethos-Agent-0.2.apk
           BT="$ANDROID_HOME/build-tools/37.0.0"
-          "$BT/apksigner" verify --verbose --print-certs deliverables/Ethos-Agent-0.1.apk | tee deliverables/signature.txt
-          "$BT/aapt2" dump badging deliverables/Ethos-Agent-0.1.apk > deliverables/manifest.txt
+          "$BT/apksigner" verify --verbose --print-certs deliverables/Ethos-Agent-0.2.apk | tee deliverables/signature.txt
+          "$BT/aapt2" dump badging deliverables/Ethos-Agent-0.2.apk > deliverables/manifest.txt
           grep -q "package: name='app.ethos1'" deliverables/manifest.txt
           grep -q "application-label:'Ethos Agent'" deliverables/manifest.txt
           cp source/app/build/outputs/mapping/release/mapping.txt deliverables/
           cd deliverables
-          sha256sum Ethos-Agent-0.1.apk Ethos-Agent-0.1-source.tar.gz > SHA256SUMS
+          sha256sum Ethos-Agent-0.2.apk Ethos-Agent-0.2-source.tar.gz > SHA256SUMS
       - name: Upload Ethos Agent
         uses: actions/upload-artifact@v4
         with:
-          name: Ethos-Agent-0.1
+          name: Ethos-Agent-0.2
           path: deliverables/
           if-no-files-found: error
           retention-days: 30
