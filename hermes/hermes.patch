@@ -20852,7 +20852,7 @@ index 0000000..321c358
 +}
 diff --git a/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 new file mode 100644
-index 0000000..fa80e9d
+index 0000000..518f82b
 --- /dev/null
 +++ b/app/src/main/java/ai/antigem/data/agent/hermes/HermesChatBackend.kt
 @@ -0,0 +1,1917 @@
@@ -20990,7 +20990,7 @@ index 0000000..fa80e9d
 +    val isCurrentChatActivelyRunning: StateFlow<Boolean> = _isStreaming.asStateFlow()
 +
 +    /** Whether chat [id] is running a turn, also when another chat is on screen (Jarvis tasks, background chats). */
-+    fun isChatRunning(id: String): Boolean {
++    override fun isChatRunning(id: String): Boolean {
 +        if (id in runningSessions) return true
 +        remappedIds[id]?.let { if (it in runningSessions) return true }
 +        synchronized(turnLock) {
@@ -21368,7 +21368,7 @@ index 0000000..fa80e9d
 +            update.str("title")?.takeIf { it.isNotBlank() }?.let { title ->
 +                // A title the user chose is never replaced by Hermes' generated title.
 +                val mappedTemp = remappedIds.entries.firstOrNull { it.value == sid }?.key
-+                val userRenamed = sid in renamedTitles || (mappedTemp != null && mappedTemp in renamedTitles)
++                val userRenamed = renamedTitles.containsKey(sid) || (mappedTemp != null && renamedTitles.containsKey(mappedTemp))
 +                if (!userRenamed) {
 +                    customTitles[sid] = title
 +                    updateTitle(sid, title)
@@ -21580,7 +21580,7 @@ index 0000000..fa80e9d
 +            ?: fallback
 +            ?: Conversation(id = tempId, title = "New Chat", sessionId = tempId, agent = AgentKind.HERMES)
 +        val renamed = renamedTitles.remove(tempId)?.also { renamedTitles[realId] = it } ?: renamedTitles[realId]
-+        customTitles.remove(tempId)?.let { if (realId !in customTitles) customTitles[realId] = it }
++        customTitles.remove(tempId)?.let { if (!customTitles.containsKey(realId)) customTitles[realId] = it }
 +        val movedTitle = (renamed ?: customTitles[realId] ?: conv.title).ifBlank { "New Chat" }
 +        val moved = conv.copy(
 +            id = realId, sessionId = realId, title = movedTitle.take(80),
@@ -21693,7 +21693,7 @@ index 0000000..fa80e9d
 +        } else conv.title
 +        val updated = conv.copy(title = title, updatedAt = System.currentTimeMillis(), modelId = _selectedModelId.value.ifBlank { conv.modelId })
 +        if (title != conv.title) {
-+            if (conv.id !in renamedTitles) customTitles[conv.id] = title
++            if (!renamedTitles.containsKey(conv.id)) customTitles[conv.id] = title
 +            for (i in serverList.indices) if (serverList[i].id == conv.id) serverList[i] = serverList[i].copy(title = title.take(80))
 +        }
 +        store.currentConversation.value = updated
@@ -23346,7 +23346,7 @@ index a6cdf30..cb277bf 100644
                      if (!resp.isSuccessful) error("HTTP ${resp.code}")
                      val source = resp.body?.source() ?: error("no body")
 diff --git a/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt b/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt
-index cf870e5..b707253 100644
+index cf870e5..74e1a3c 100644
 --- a/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt
 +++ b/app/src/main/java/ai/antigem/data/agent/opencode/OpenCodeChatBackend.kt
 @@ -113,6 +113,9 @@ class OpenCodeChatBackend(
@@ -23530,6 +23530,24 @@ index cf870e5..b707253 100644
                                  }
                              }
                              break
+@@ -1047,7 +1090,7 @@ class OpenCodeChatBackend(
+             }
+             if (attachedId != conv.id) attachTranscript(conv.id)
+             // OpenCode was still replying in this chat: the message waits in its queue (its checkpoint is mid-turn)
+-            val busy = transcript.isTurnActive || conv.id in activeTurns
++            val busy = transcript.isTurnActive || activeTurns.containsKey(conv.id)
+             if (busy && delivery != null) {
+                 delivery.rejected()
+                 return@launch
+@@ -1782,7 +1825,7 @@ class OpenCodeChatBackend(
+                 if (running.add(it)) publishConversations()
+             }
+             "session.compaction.started" -> sid?.let {
+-                if (it !in activeTurns) activeTurns[it] = ActiveTurn(System.nanoTime(), selectedModelOf(it))
++                if (!activeTurns.containsKey(it)) activeTurns[it] = ActiveTurn(System.nanoTime(), selectedModelOf(it))
+                 if (running.add(it)) publishConversations()
+             }
+             "session.retry.scheduled" -> if (sid != null && sid != attachedId) {
 diff --git a/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt b/app/src/main/java/ai/antigem/data/agent/prompt/AgentPromptClient.kt
 new file mode 100644
 index 0000000..a83a088
